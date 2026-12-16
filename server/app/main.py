@@ -56,6 +56,23 @@ async def lifespan(_app):
     task.cancel()
 
 
+def same_origin(request: Request) -> bool:
+    """CSRF check for unsafe methods.
+
+    Prefer Fetch Metadata: browsers set Sec-Fetch-Site themselves and pages can't forge it. Origin alone is
+    unreliable here because the edge Caddy sends `Referrer-Policy: no-referrer`, which makes browsers send
+    `Origin: null` on same-origin form posts. Fall back to Origin only for clients without Fetch Metadata;
+    no Origin either means a non-browser client (the phone app uses a bearer token, not a cookie).
+    """
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        return site in ("same-origin", "none")      # refuse same-site (sibling subdomains) and cross-site
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    return origin != "null" and origin.split("://", 1)[-1] == request.headers.get("host")
+
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 lockout = Lockout()
 
@@ -63,10 +80,8 @@ lockout = Lockout()
 @app.middleware("http")
 async def guard(request: Request, call_next):
     # CSRF: unsafe requests must come from our own origin (SameSite=Strict cookie is the second layer).
-    if request.method in UNSAFE:
-        origin = request.headers.get("origin")
-        if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
-            return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+    if request.method in UNSAFE and not same_origin(request):
+        return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
     path = request.url.path
     open_paths = ("/login", "/healthz", "/static/", "/manifest.webmanifest", "/sw.js")
     # The phone app authenticates with a bearer token (no cookie, so CSRF doesn't apply); only the API.

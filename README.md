@@ -15,6 +15,18 @@ same OCI Always Free Ampere VM, behind the same Caddy.
   search, play, delete.
 - **Consent**: a checkbox per call; recordings without it are flagged in the list.
 
+## AI features (self-hosted, nothing leaves the VM, no paid API)
+- **Transcripts**: faster-whisper `small` (int8, CPU) in the `worker` container; auto-detects English / Hindi /
+  Marathi per call; tap a transcript line to jump the audio there. Roughly 1-3 min per 10-min call on 3 A1 cores.
+- **Summary + action items**: local LLM via Ollama (`qwen2.5:3b` by default). Without it, an offline extractive
+  summary and rule-based to-dos ("I will send…", "उद्या…", "by Friday") are used.
+- **Caller labels + spam**: your own caller book (label, spam mark, note per name/number) plus spam signals from the
+  transcript (OTP/KYC/loan/lottery/remote-access/"digital arrest"/guaranteed-returns phrases, unknown short calls).
+  No third-party caller database: labels are yours.
+- **Search across calls**: SQLite FTS5 over titles, contacts, transcripts and summaries, prefix matching, snippets.
+- Transcripts, summaries and search entries are deleted with the recording (7-day retention). They are stored as
+  plain text inside the data volume (needed for search); audio stays AES-GCM encrypted.
+
 ## Why not automatic WhatsApp capture
 Android 10+ gives every other app silence while a VoIP app holds the mic (`VOICE_COMMUNICATION`), Play has banned
 Accessibility-based call recording since May 2022, and iOS forbids it. See docs/DEPLOY.md for the roadmap.

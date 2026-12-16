@@ -17,3 +17,7 @@ li .meta{color:var(--mut);font-size:12px}li audio{width:100%;margin-top:4px}
 .badge{font-size:11px;padding:1px 6px;border-radius:9px;background:#334155;margin-left:4px}.badge.ok{background:#14532d}
 body.login{display:grid;place-items:center;min-height:100vh}body.login form{width:min(340px,92vw)}
 select{width:auto}.row select{flex:0 0 auto}.left{color:#fbbf24}
+.badge.spam{background:#7f1d1d}.badge.warn{background:#78350f}
+details{margin-top:4px}summary{cursor:pointer;color:var(--mut)}.ins p{margin:4px 0}.ins ul{list-style:disc;padding-left:18px}
+.seg{cursor:pointer;display:block;padding:1px 0}.seg:hover{color:#fff}.seg b{color:var(--mut);font-weight:400;margin-right:6px}
+.snip{color:#fde68a;font-size:13px}

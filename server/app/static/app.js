@@ -141,15 +141,62 @@ async function loadFolders() {
   $("folderList").replaceChildren(...list.map(f => el("option", { value: f.folder })));
 }
 
+const SPAM_AT = 0.6;
+
+async function labelCaller(name) {
+  const label = prompt(`Label for ${name} (e.g. Family, Broker, Bank) — leave empty for none`, "");
+  if (label === null) return;
+  const spam = confirm(`Mark ${name} as SPAM?\nOK = spam, Cancel = not spam`);
+  const fd = new FormData(); fd.append("display", name); fd.append("label", label); fd.append("spam", spam);
+  await fetch("/api/contacts", { method: "POST", body: fd }); load();
+}
+
+async function details(x, box, audio) {
+  const r = await fetch(`/api/recordings/${x.id}/insights`); if (!r.ok) return;
+  const i = await r.json();
+  box.replaceChildren();
+  if (i.status !== "done") {
+    box.append(el("p", { className: "hint", textContent: i.status === "failed" ? `Transcription failed: ${i.error}` :
+      "Transcribing on the server… (a few minutes per call)" }));
+    const again = el("button", { className: "ghost", textContent: "Try again" });
+    again.onclick = async () => { await fetch(`/api/recordings/${x.id}/reprocess`, { method: "POST" }); details(x, box, audio); };
+    if (i.status === "failed") box.append(again);
+    return;
+  }
+  if (i.summary) box.append(el("p", {}, el("b", { textContent: "Summary: " }), i.summary));
+  if (i.actions.length) box.append(el("b", { textContent: "Action items" }), el("ul", {}, ...i.actions.map(a => el("li", { textContent: a }))));
+  if (i.spam_reasons.length) box.append(el("p", { className: "hint", textContent: `Spam signals (${Math.round(i.spam_score * 100)}%): ${i.spam_reasons.join(", ")}` }));
+  const tr = el("details", {}, el("summary", { textContent: `Transcript (${i.language || "?"}) · ${i.engine}` }));
+  for (const sg of i.segments) {
+    const line = el("span", { className: "seg" }, el("b", { textContent: fmt(sg.start) }), sg.text);
+    line.onclick = () => { audio.currentTime = sg.start; audio.play(); };          // tap a line to hear it
+    tr.append(line);
+  }
+  box.append(tr);
+}
+
 async function load() {
   const r = await fetch(`/api/recordings?q=${encodeURIComponent($("q").value)}&folder=${encodeURIComponent($("folderFilter").value)}`);
   if (r.status === 401) { location.href = "/login"; return; }
   const ul = $("list"); ul.replaceChildren();
   for (const x of await r.json()) {
-    const h = el("div", {}, x.title, badge(x.folder), x.call_app ? badge(x.call_app) : "", badge(x.consent ? "consent" : "no consent", x.consent ? "ok" : ""));
+    const spam = x.contact_spam || (x.spam_score || 0) >= SPAM_AT;
+    const h = el("div", {}, x.title, badge(x.folder), x.call_app ? badge(x.call_app) : "",
+      x.contact_label ? badge(x.contact_label, "ok") : "",
+      spam ? badge(x.contact_spam ? "SPAM" : "likely spam", "spam") : "",
+      x.status && x.status !== "done" ? badge(x.status === "failed" ? "transcript failed" : "transcribing…", "warn") : "",
+      badge(x.consent ? "consent" : "no consent", x.consent ? "ok" : ""));
     const m = el("div", { className: "meta", textContent:
       `${new Date(x.started_at).toLocaleString()} · ${x.contact || "—"} · ${fmt(x.duration_s)} · ${(x.bytes / 1048576).toFixed(1)} MB` });
+    const parts = [h, m];
+    if (x.snippet) parts.push(el("div", { className: "snip", textContent: x.snippet }));
+    else if (x.summary) parts.push(el("div", { className: "meta", textContent: x.summary }));
     const a = el("audio", { controls: true, preload: "none", src: `/api/recordings/${x.id}/audio` });
+    const box = el("div", { className: "ins" });
+    const more = el("details", {}, el("summary", { textContent: "Summary, action items, transcript" }), box);
+    more.addEventListener("toggle", () => more.open && details(x, box, a));
+    const btns = [];
+    if (x.contact) { const lb = el("button", { className: "ghost", textContent: "Label caller" }); lb.onclick = () => labelCaller(x.contact); btns.push(lb); }
     const mv = el("button", { className: "ghost", textContent: "Move" });
     mv.onclick = async () => { const f = prompt("Move to folder", x.folder); if (!f) return;
       const fd = new FormData(); fd.append("folder", f);
@@ -157,7 +204,7 @@ async function load() {
       if (!r.ok) alert((await r.json()).detail); load(); };
     const del = el("button", { className: "ghost", textContent: "Delete" });
     del.onclick = async () => { if (confirm("Delete this recording from the vault for good?")) { await fetch(`/api/recordings/${x.id}`, { method: "DELETE" }); load(); } };
-    ul.append(el("li", {}, h, m, a, mv, del));
+    ul.append(el("li", {}, ...parts, a, more, ...btns, mv, del));
   }
   loadFolders();
 }

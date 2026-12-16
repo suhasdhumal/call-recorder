@@ -187,6 +187,30 @@ def audio(rid: str):
                     headers={"Content-Disposition": f'inline; filename="{rid}"', "Cache-Control": "private, no-store"})
 
 
+@app.get("/api/recordings/{rid}/insights")
+def get_insights(rid: str):
+    _get(rid)
+    return store.insights(rid)
+
+
+@app.post("/api/recordings/{rid}/reprocess", status_code=202)
+def reprocess(rid: str):
+    _get(rid)
+    store.requeue(rid)
+    return {"status": "pending"}
+
+
+@app.get("/api/contacts")
+def contacts():
+    return store.contacts()
+
+
+@app.post("/api/contacts")
+def set_contact(display: str = Form(..., min_length=1, max_length=200), label: str = Form("", max_length=60),
+                spam: bool = Form(False), note: str = Form("", max_length=500)):
+    return store.set_contact(display, label.strip(), spam, note.strip())
+
+
 @app.patch("/api/recordings/{rid}")
 def move(rid: str, folder: str = Form(..., max_length=60)):
     _get(rid)

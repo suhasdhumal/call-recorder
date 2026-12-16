@@ -115,3 +115,67 @@ def test_device_token(tmp_path, monkeypatch):
                headers={"authorization": f"Bearer {tok}"})
     assert r.status_code == 201
     assert c.get("/", headers={"authorization": f"Bearer {tok}"}, follow_redirects=False).status_code == 303  # pages need sign-in
+
+
+def test_worker_insights_search_spam_and_retention(client, tmp_path):
+    import sqlite3
+    from app import main, worker
+    login(client)
+    rid = client.post("/api/recordings", files={"audio": ("a.ogg", b"OggS-call", "audio/ogg")},
+                      data={"title": "Call", "contact": "+91 98765 43210", "duration_s": "12"}).json()["id"]
+    good = client.post("/api/recordings", files={"audio": ("b.ogg", b"OggS-ravi", "audio/ogg")},
+                       data={"title": "Ravi call", "contact": "Ravi"}).json()["id"]
+    assert client.get(f"/api/recordings/{rid}/insights").json()["status"] == "pending"
+
+    seen = []
+    def fake(path):
+        seen.append(open(path, "rb").read())
+        if seen[-1] == b"OggS-call":
+            return "en", [{"start": 0, "end": 3, "text": "Sir your KYC is pending, account will be blocked."},
+                          {"start": 3, "end": 6, "text": "Please share the OTP you received."}]
+        return "mr", [{"start": 0, "end": 2, "text": "मी उद्या रिपोर्ट पाठवतो."},
+                      {"start": 2, "end": 5, "text": "I will send the Nifty levels tomorrow."}]
+    fake.name = "fake"
+    worker.run(once=True, transcribe=fake)
+    assert sorted(seen) == [b"OggS-call", b"OggS-ravi"]                  # decrypted audio reached the model
+
+    spam = client.get(f"/api/recordings/{rid}/insights").json()
+    assert spam["status"] == "done" and spam["spam_score"] >= 0.6
+    assert any("OTP" in r for r in spam["spam_reasons"]) and any("KYC" in r for r in spam["spam_reasons"])
+    ok = client.get(f"/api/recordings/{good}/insights").json()
+    assert ok["language"] == "mr" and ok["spam_score"] == 0
+    assert "I will send the Nifty levels tomorrow." in ok["actions"]
+    assert ok["summary"] and ok["engine"].startswith("whisper:fake+extractive")
+
+    # search hits transcripts (English prefix and Marathi), with a snippet
+    hits = client.get("/api/recordings?q=nift").json()
+    assert [h["id"] for h in hits] == [good] and "[" in hits[0]["snippet"]
+    assert [h["id"] for h in client.get("/api/recordings?q=पाठवतो").json()] == [good]
+    assert client.get('/api/recordings?q=") OR 1=1 --').status_code == 200   # FTS syntax is neutralised
+
+    # caller book: label + spam mark shows on the list and forces score 1 on reprocess
+    client.post("/api/contacts", data={"display": "+91 98765 43210", "label": "Fraud", "spam": "true"})
+    row = [h for h in client.get("/api/recordings").json() if h["id"] == rid][0]
+    assert row["contact_label"] == "Fraud" and row["contact_spam"] == 1
+    assert client.post(f"/api/recordings/{rid}/reprocess").status_code == 202
+    worker.run(once=True, transcribe=fake)
+    assert client.get(f"/api/recordings/{rid}/insights").json()["spam_score"] == 1.0
+
+    # retention removes transcript + search entry too
+    with sqlite3.connect(tmp_path / "recorder.db") as db:
+        db.execute("UPDATE recordings SET created_at='2020-01-01T00:00:00+00:00' WHERE id=?", (good,))
+    main.store.purge_older_than(7)
+    assert client.get("/api/recordings?q=nifty").json() == []
+    with sqlite3.connect(tmp_path / "recorder.db") as db:
+        assert db.execute("SELECT COUNT(*) FROM insights WHERE id=?", (good,)).fetchone()[0] == 0
+
+
+def test_llm_summary_used_when_configured(monkeypatch):
+    from app import insights
+    monkeypatch.setenv("OLLAMA_URL", "http://ollama:11434")
+    monkeypatch.setattr(insights, "llm_summary", lambda t, u, m: ("Ravi will send levels.", ["Send Nifty levels"]))
+    assert insights.summarize("some text") == ("Ravi will send levels.", ["Send Nifty levels"], "ollama:qwen2.5:3b")
+    def boom(*a):
+        raise TimeoutError("slow")
+    monkeypatch.setattr(insights, "llm_summary", boom)
+    assert insights.summarize("I will call back tomorrow.")[2] == "extractive"

@@ -12,6 +12,16 @@
 
 Storage: Always Free gives 200 GB block storage; at 32 kbps that is roughly 14,000 hours of audio.
 
+## AI worker (first time)
+```
+cd /opt/call-recorder/deploy
+docker compose up -d --build                     # recorder + worker + ollama
+docker compose exec ollama ollama pull qwen2.5:3b   # ~2 GB, once
+docker compose logs -f worker                    # first job downloads the Whisper model (~0.5 GB) into a volume
+```
+CPU/RAM: worker capped at 3 CPUs / 3 GB, Ollama at 3 CPUs / 6 GB (unloads after 5 idle minutes); the trader app
+keeps its own limits. Disable summaries by LLM: set `OLLAMA_URL=` (empty) in `.env` and stop the ollama service.
+
 ## Roadmap
 - Phase 2: small Kotlin companion (sideloaded) that watches the dialer's recordings folder and auto-uploads.
 - Passkey sign-in ported from the trader app; Whisper transcription (CPU, ARM) with search over transcripts.

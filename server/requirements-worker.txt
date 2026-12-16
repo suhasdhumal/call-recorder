@@ -1,0 +1,3 @@
+-r requirements.txt
+# CTranslate2 Whisper: aarch64 wheels, int8 on the Ampere A1 CPU. PyAV inside decodes webm/ogg/m4a/amr.
+faster-whisper==1.*

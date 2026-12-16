@@ -1,0 +1,14 @@
+# Transcription + summary worker. Same app code, plus faster-whisper. Runs on the OCI Ampere A1 (arm64) CPU.
+FROM python:3.12-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 \
+    DATA_DIR=/data WHISPER_CACHE=/models HF_HOME=/models/hf
+WORKDIR /srv
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt requirements-worker.txt ./
+RUN pip install -r requirements-worker.txt \
+    && useradd -u 10002 -m -s /usr/sbin/nologin recorder \
+    && mkdir /data /models && chown recorder:recorder /data /models && chmod 700 /data
+COPY --chown=root:root app ./app
+USER 10002:10002
+HEALTHCHECK NONE
+CMD ["python", "-m", "app.worker"]

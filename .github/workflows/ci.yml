@@ -18,7 +18,7 @@ jobs:
         with: {python-version: "3.12"}
       - run: pip install -r requirements.txt pytest httpx pip-audit bandit
       - run: python -m pytest -q
-      - run: pip-audit -r requirements.txt --strict
+      - run: pip-audit -r requirements-worker.txt --strict
       - run: bandit -q -r app -ll
   secrets:
     runs-on: ubuntu-latest
@@ -48,6 +48,11 @@ jobs:
       - run: docker build --pull -t call-recorder-app:ci server
       - name: Image CVEs, fixable HIGH/CRITICAL fail the build
         run: /tmp/trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 call-recorder-app:ci
+      - run: docker build --pull -f server/Dockerfile.worker -t call-recorder-worker:ci server
+      - name: Worker image CVEs
+        run: /tmp/trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 call-recorder-worker:ci
+      - name: Worker imports faster-whisper
+        run: docker run --rm --entrypoint python call-recorder-worker:ci -c "import faster_whisper, app.insights; print('ok')"
   promote:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [test, secrets, image]

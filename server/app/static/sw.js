@@ -1,5 +1,5 @@
 // App shell cache only. Recordings and API calls are never cached (owner data stays off the device cache).
-const SHELL = "rec-shell-v2";
+const SHELL = "rec-shell-v3";
 const FILES = ["/", "/static/style.css", "/static/app.js", "/static/icon-192.png"];
 self.addEventListener("install", e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks =>

@@ -23,9 +23,51 @@ services:
     mem_limit: 768m
     logging: *logging
 
+  # Transcribes, summarises and spam-scores new recordings. CPU only; capped so the trader app is never starved.
+  worker:
+    build: {context: ../server, dockerfile: Dockerfile.worker}
+    image: call-recorder-worker:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
+    volumes:
+      - recorder-data:/data
+      - whisper-models:/models
+    networks: [default]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777       # one decrypted recording at a time, never on disk
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    cpus: 3
+    mem_limit: 3g
+    logging: *logging
+
+  # Local LLM for summaries and action items (no paid API, nothing leaves the VM). Optional: without it the worker
+  # falls back to an offline extractive summary. First run: docker compose exec ollama ollama pull qwen2.5:3b
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    networks: [default]
+    expose: ["11434"]
+    environment:
+      - OLLAMA_KEEP_ALIVE=5m          # unload the model between calls to free RAM
+      - OLLAMA_NUM_PARALLEL=1
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 3
+    mem_limit: 6g
+    logging: *logging
+
 networks:
   edge:
     external: true
 
 volumes:
   recorder-data:
+  whisper-models:
+  ollama-models:

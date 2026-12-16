@@ -1,0 +1,47 @@
+name: ci
+# Same gates as the trader app; only a main commit that passes them all moves `release`, which the VM pulls.
+on:
+  push: {branches: [main]}
+  pull_request:
+  workflow_dispatch:
+  schedule: [{cron: "30 21 * * 6"}]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: server}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt pytest httpx pip-audit bandit
+      - run: python -m pytest -q
+      - run: pip-audit -r requirements.txt --strict
+      - run: bandit -q -r app -ll
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: docker build --pull -t call-recorder-app:ci server
+      - uses: aquasecurity/trivy-action@0.33.1
+        with: {image-ref: "call-recorder-app:ci", severity: "HIGH,CRITICAL", ignore-unfixed: true, exit-code: "1"}
+      - uses: aquasecurity/trivy-action@0.33.1
+        with: {scan-type: config, scan-ref: ".", severity: "HIGH,CRITICAL", exit-code: "1"}
+  promote:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [test, secrets, image]
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v4
+      - run: git push --force origin "HEAD:refs/heads/release"

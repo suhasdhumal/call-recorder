@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>Call Recorder</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><h1>🎙️ Call Recorder</h1><form method="post" action="/logout"><button class="ghost">Sign out</button></form></header>
+<main>
+  <section class="card" id="recorder">
+    <h2>New recording</h2>
+    <p class="hint">WhatsApp/VoIP calls: put the call on <b>speaker</b>, or record on your tablet next to the phone.
+      Android blocks apps from capturing call audio directly.</p>
+    <label>Title <input id="title" maxlength="200" placeholder="e.g. Call with broker"></label>
+    <label>Contact <input id="contact" maxlength="200" placeholder="Name or number"></label>
+    <label>App <select id="callApp"><option value="whatsapp">WhatsApp</option><option value="phone">Phone</option>
+      <option value="meet">Meet / Zoom</option><option value="other">Other</option></select></label>
+    <label class="check"><input type="checkbox" id="consent"> I told the other person this call is recorded</label>
+    <div class="row">
+      <button id="btnRec" class="rec">● Record</button>
+      <button id="btnStop" disabled>■ Stop</button>
+      <span id="timer">00:00</span>
+    </div>
+    <canvas id="meter" height="40"></canvas>
+    <p id="status" class="hint"></p>
+    <hr>
+    <label class="file">Import dialer recordings <input type="file" id="import" accept="audio/*" multiple></label>
+    <p id="queue" class="hint"></p>
+  </section>
+  <section class="card" id="library">
+    <div class="row"><h2>Recordings</h2><input id="q" type="search" placeholder="Search title or contact"></div>
+    <ul id="list"></ul>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

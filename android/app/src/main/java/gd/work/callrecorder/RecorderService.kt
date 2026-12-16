@@ -2,6 +2,12 @@ package gd.work.callrecorder
 
 import android.accessibilityservice.AccessibilityService
 import android.app.NotificationManager
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
@@ -13,6 +19,11 @@ import java.io.File
  * Accessibility service that owns the recorder. While it is enabled, Android treats it as a privileged capture
  * client, which is the only no-root way for a third-party app to keep receiving microphone audio during a VoIP
  * call (Android 10+ otherwise hands every non-call app silence). It reads no screen content.
+ *
+ * WhatsApp records with VOICE_COMMUNICATION, a privacy-sensitive source. Android's concurrent-capture rules then
+ * give an accessibility service audio only while "the service's UI is on top"; otherwise it gets silence (the
+ * blank recordings). So while recording, the service shows a small REC pill as an accessibility overlay, which
+ * stays above WhatsApp's call screen. It needs no extra permission and doubles as the visible recording notice.
  */
 class RecorderService : AccessibilityService() {
 
@@ -20,6 +31,7 @@ class RecorderService : AccessibilityService() {
     private var file: File? = null
     private var meta: Recording? = null
     private var peak = 0
+    private var overlay: View? = null
     private val handler by lazy { android.os.Handler(mainLooper) }
     /** Android hands a denied capture client silence instead of an error, so watch the level to catch it. */
     private val sampler = object : Runnable {
@@ -54,10 +66,12 @@ class RecorderService : AccessibilityService() {
         val sources = listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.CAMCORDER)
         val ordered = listOf(sources[prefs.audioSource.coerceIn(0, 3)]) + sources   // chosen first, others as fallback
+        showOverlay()                         // before opening the mic: the policy checks "UI on top" at start
         for (src in ordered.distinct()) {
             try {
                 recorder = newRecorder().apply {
                     setAudioSource(src)
+                    if (Build.VERSION.SDK_INT >= 30) setPrivacySensitive(false)   // allow sharing, never exclusive
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                     setAudioChannels(1)
@@ -75,6 +89,7 @@ class RecorderService : AccessibilityService() {
             }
         }
         if (recorder == null) {
+            hideOverlay()
             Notifier.warn(this, "Call not recorded", "The microphone was not available.")
             return
         }
@@ -100,13 +115,15 @@ class RecorderService : AccessibilityService() {
         handler.removeCallbacks(sampler)
         val ok = try { r.stop(); true } catch (e: RuntimeException) { false }   // stop() throws on a 0-length take
         r.release()
+        hideOverlay()
         RecordingFgs.stop(this)
         Notifier.cancelRecording(this)
         val f = file; val m = meta
         file = null; meta = null
         if (!ok || f == null || m == null || f.length() < 1024) { f?.delete(); return }
-        if (peak == 0 && System.currentTimeMillis() - m.startedAt > 3000) Notifier.warn(this, "Recording was silent",
-            "Android gave Call Recorder no microphone audio. Check that its Accessibility switch is still on.")
+        if (peak < 200 && System.currentTimeMillis() - m.startedAt > 3000) Notifier.warn(this, "Recording was silent",
+            "Android gave Call Recorder no microphone audio. Keep the red REC pill visible and use speaker; " +
+                "check that its Accessibility switch is still on.")
         m.durationS = (System.currentTimeMillis() - m.startedAt) / 1000.0
         Storage.save(this, f, m)          // -> Recordings/CallRecorder/<App>/<yyyy-MM>/ and the upload queue
         Workers.uploadNow(this)
@@ -116,6 +133,36 @@ class RecorderService : AccessibilityService() {
     fun testTake() {
         start("Test", "", incoming = true)
         handler.postDelayed({ stop() }, 10_000)
+    }
+
+    private fun showOverlay() {
+        if (overlay != null) return
+        val dp = resources.displayMetrics.density
+        val pill = TextView(this).apply {
+            text = "● REC"; textSize = 11f; setTextColor(0xFFFFFFFF.toInt())
+            setPadding((8 * dp).toInt(), (3 * dp).toInt(), (8 * dp).toInt(), (3 * dp).toInt())
+            background = GradientDrawable().apply { cornerRadius = 12 * dp; setColor(0xCCE11D48.toInt()) }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.END; x = (12 * dp).toInt(); y = (64 * dp).toInt()
+        }
+        try {
+            getSystemService(WindowManager::class.java).addView(pill, lp)
+            overlay = pill
+        } catch (e: Exception) {
+            Log.w(TAG, "overlay refused: $e")
+        }
+    }
+
+    private fun hideOverlay() {
+        val v = overlay ?: return
+        overlay = null
+        runCatching { getSystemService(WindowManager::class.java).removeView(v) }
     }
 
     @Suppress("DEPRECATION")

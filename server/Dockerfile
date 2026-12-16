@@ -1,4 +1,5 @@
-FROM python:3.12-slim-bookworm
+# Official Docker library image via AWS ECR Public (no Docker Hub pull limits/outages on CI or the VM).
+FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 DATA_DIR=/data
 WORKDIR /srv
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*

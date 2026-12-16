@@ -256,7 +256,8 @@ class MainActivity : AppCompatActivity() {
             body("Samsung's recorder handles SIM calls with no setup. WhatsApp calls are separate: One UI 9.5 adds " +
                 "Phone › Settings › Record calls in other apps; when your phone has it, turn that on and leave this " +
                 "off (the recordings are imported like SIM calls). Until then, this records WhatsApp through the " +
-                "microphone, which needs Accessibility access and catches the other side less clearly."),
+                "microphone: it needs Accessibility access, shows a small red REC pill during the call (Android only " +
+                "shares the mic while it is visible), and hears the other person best on speaker."),
             switch("Record WhatsApp calls with the microphone", "Needs Accessibility + notification access", prefs.enabled) {
                 prefs.enabled = it; render()
             },

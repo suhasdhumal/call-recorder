@@ -1,3 +1,7 @@
+# Own project name: the trader app's compose project is also in a folder called "deploy". Sharing that name made
+# each stack see the other's containers as orphans, and a `--remove-orphans` could stop the trader app.
+name: call-recorder
+
 # Runs beside the trader app on the same OCI Always Free VM. The trader's Caddy owns 80/443 and reaches this
 # container over the shared external network `edge` (see caddy-site.snippet and docs/DEPLOY.md).
 x-logging: &logging
@@ -23,14 +27,15 @@ services:
     mem_limit: 768m
     logging: *logging
 
-  # Transcribes, summarises and spam-scores new recordings. CPU only; capped so the trader app is never starved.
+  # Transcribes, summarises and spam-scores new recordings. CPU only. No hard CPU limit (works on a 1-OCPU VM);
+  # cpu_shares 256 vs the default 1024 means the trader app always wins when both want the CPU.
   worker:
     build: {context: ../server, dockerfile: Dockerfile.worker}
     image: call-recorder-worker:latest
     restart: unless-stopped
     env_file: .env
     environment:
-      - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
+      - OLLAMA_URL=${OLLAMA_URL:-}
     volumes:
       - recorder-data:/data
       - whisper-models:/models
@@ -41,14 +46,16 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
-    cpus: 3
-    mem_limit: 3g
+    cpu_shares: 256
+    mem_limit: 2g
     logging: *logging
 
-  # Local LLM for summaries and action items (no paid API, nothing leaves the VM). Optional: without it the worker
-  # falls back to an offline extractive summary. First run: docker compose exec ollama ollama pull qwen2.5:3b
+  # Local LLM for summaries and action items (no paid API, nothing leaves the VM). OPTIONAL, profile "llm": only
+  # started when .env has COMPOSE_PROFILES=llm and OLLAMA_URL=http://ollama:11434 (install.sh turns it on when the
+  # VM has >= 12 GB RAM). Without it the worker uses the offline extractive summary.
   ollama:
     image: ollama/ollama:latest
+    profiles: [llm]
     restart: unless-stopped
     volumes:
       - ollama-models:/root/.ollama
@@ -59,8 +66,8 @@ services:
       - OLLAMA_NUM_PARALLEL=1
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    cpus: 3
-    mem_limit: 6g
+    cpu_shares: 256
+    mem_limit: 5g
     logging: *logging
 
 networks:

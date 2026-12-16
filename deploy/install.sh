@@ -67,10 +67,7 @@ DEVICE_TOKEN_SHA256={hashlib.sha256(token.encode()).hexdigest()}
 MAX_UPLOAD_MB=200
 RETENTION_DAYS=7
 COOKIE_SECURE=1
-WHISPER_MODEL=small
-WHISPER_THREADS=3
 WHISPER_LANGUAGE=
-OLLAMA_MODEL=qwen2.5:3b
 """)
 print("\n\033[1;33mSAVE THESE TWO NOW (password manager). They are shown only once.\033[0m")
 print("  Recording master key (losing it = losing all recordings):", master)
@@ -83,8 +80,26 @@ else
   echo "deploy/.env exists, kept ✔"
 fi
 
+say "3b/7 Size the AI to this VM"
+CPUS=$(nproc); MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1048576}' /proc/meminfo)
+setenv() { grep -q "^$1=" "$ENV" || echo "$1=$2" >> "$ENV"; }    # never overwrites a value you changed
+THREADS=$(( CPUS > 1 ? CPUS - 1 : 1 ))
+if [ "$CPUS" -ge 4 ]; then setenv WHISPER_MODEL small; else setenv WHISPER_MODEL base; fi
+setenv WHISPER_THREADS "$THREADS"
+if [ "$MEM_GB" -ge 12 ]; then
+  setenv COMPOSE_PROFILES llm; setenv OLLAMA_URL http://ollama:11434
+  if [ "$CPUS" -ge 4 ]; then setenv OLLAMA_MODEL qwen2.5:3b; else setenv OLLAMA_MODEL qwen2.5:1.5b; fi
+else
+  setenv OLLAMA_URL ""
+fi
+echo "VM: $CPUS CPU, ${MEM_GB} GB RAM -> $(grep -E '^(WHISPER_MODEL|WHISPER_THREADS|COMPOSE_PROFILES|OLLAMA_MODEL)=' "$ENV" | tr '\n' ' ')"
+
 say "4/7 Build and start (first build of the AI worker takes a few minutes)"
 cd "$DIR/deploy"
+# Clean up the first attempt, which ran under the trader's project name "deploy". Only these three
+# recorder containers/volumes, by exact name; the trader's deploy-app-1, deploy-caddy-1 and its volumes are untouched.
+for c in deploy-recorder-1 deploy-worker-1 deploy-ollama-1; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+for v in deploy_recorder-data deploy_whisper-models deploy_ollama-models; do docker volume rm "$v" >/dev/null 2>&1 || true; done
 docker compose up -d --build
 
 say "5/7 Waiting for the app to be healthy"
@@ -95,9 +110,13 @@ for i in $(seq 1 40); do
   [ "$i" = 40 ] && { docker compose logs --tail 50 recorder; die "recorder not healthy"; }
 done
 
-say "6/7 Summary model for Ollama (~2 GB, once)"
-MODEL=$(grep -E '^OLLAMA_MODEL=' .env | cut -d= -f2-)
-docker compose exec -T ollama ollama pull "${MODEL:-qwen2.5:3b}" || echo "model pull failed; summaries fall back to offline mode. Retry: docker compose exec ollama ollama pull ${MODEL}"
+say "6/7 Summary model"
+if grep -q '^COMPOSE_PROFILES=.*llm' .env; then
+  MODEL=$(grep -E '^OLLAMA_MODEL=' .env | cut -d= -f2-)
+  docker compose exec -T ollama ollama pull "$MODEL" || echo "model pull failed; offline summaries meanwhile. Retry: docker compose exec ollama ollama pull $MODEL"
+else
+  echo "Under 12 GB RAM: local LLM skipped, summaries use the offline method. Transcripts and search work as normal."
+fi
 
 say "7/7 Auto-deploy timer (pulls 'release' every 2 minutes, rolls back on failure)"
 chmod 0755 "$DIR/deploy/autodeploy.sh"

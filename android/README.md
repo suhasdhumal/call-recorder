@@ -7,7 +7,11 @@
   *mobiles* only (never to spam). Screened calls show on Home and in the vault.
 - **SIM calls**: imports the Samsung Phone app's own recordings (both sides, from the modem) from
   `Recordings/Call/` and sends them to the vault. Turn on *Phone › ⋮ › Settings › Record calls › Auto record calls*.
-- **WhatsApp calls**: records via the accessibility service, as before.
+- **WhatsApp calls**: optional and off by default. Either One UI 9.5's own *Record calls in other apps* (imported
+  like SIM calls, once your phone gets it) or the microphone + accessibility recorder (Record tab toggle).
+- **Updates**: release builds are signed with your own key (CI secrets `ANDROID_KEYSTORE_*`), so
+  `adb install -r CallRecorder-N.apk` installs over the top and keeps settings. Notifications are silent
+  (min priority) except the ongoing one Android requires while the microphone records.
 - Server side: transcripts in English / Hindi / Marathi / Hinglish, English summary + summary in the call's
   language, action items, optional Google Drive copy (`docs/GOOGLE-DRIVE.md`).
 - Not possible on Android 17 for any non-system app: speaking into a SIM call. AI voice answering needs operator

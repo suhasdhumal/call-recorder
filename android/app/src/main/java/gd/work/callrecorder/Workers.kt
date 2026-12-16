@@ -66,8 +66,12 @@ class CleanupWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p)
         Storage.purgeOlderThan(applicationContext, days)
         // Samsung's own call recordings belong to the Phone app: Android asks before another app deletes them
         // (silently once "Media management" is allowed). Offer it from a notification.
+        val prefs = Prefs(applicationContext)
         val old = SimCalls.expired(applicationContext, days)
-        if (old.isNotEmpty() && Prefs(applicationContext).importSimCalls) Notifier.purgeOffer(applicationContext, old.size, days)
+        if (old.isNotEmpty() && prefs.importSimCalls && System.currentTimeMillis() - prefs.lastPurgeOffer > 86_400_000L) {
+            Notifier.purgeOffer(applicationContext, old.size, days)        // at most once a day, silent
+            prefs.lastPurgeOffer = System.currentTimeMillis()
+        }
         return Result.success()
     }
 }

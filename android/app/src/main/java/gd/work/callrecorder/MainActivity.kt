@@ -125,9 +125,9 @@ class MainActivity : AppCompatActivity() {
     private fun manageMediaOk() = Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this)
 
     private fun missingSteps(): List<String> = buildList {
-        if (!micOk()) add("microphone")
-        if (!notifAccessOk()) add("call detection")
-        if (!a11yOk()) add("recorder")
+        if (prefs.enabled && !micOk()) add("microphone")
+        if (prefs.enabled && !notifAccessOk()) add("call detection")
+        if (prefs.enabled && !a11yOk()) add("recorder")
         if (!shieldOk()) add("spam shield")
         if (prefs.importSimCalls && !mediaOk()) add("SIM-call import")
         if (prefs.token.isBlank()) add("vault")
@@ -153,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         val queued = Storage.queueDir(this).listFiles()?.size ?: 0
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(stat("${Storage.countLocal(this@MainActivity)}", "WhatsApp\nrecordings"))
+            addView(stat("${SimCalls.find(this@MainActivity, System.currentTimeMillis() / 1000 - prefs.keepDays * 86_400L).size + Storage.countLocal(this@MainActivity)}", "calls recorded\n(7 d)"))
             addView(stat("${screened.count { it.optString("action") != "allow" }}", "spam calls\nstopped (7 d)"))
             addView(stat("$queued", "waiting to\nupload"))
         })
@@ -250,26 +250,47 @@ class MainActivity : AppCompatActivity() {
             }
         }
         col.addView(card(
-            heading("WhatsApp calls"),
-            statusLine(a11yOk() && notifAccessOk(), if (a11yOk() && notifAccessOk()) "Ready" else "Finish Setup first"),
-            switch("Record WhatsApp calls automatically", "Voice and video, WhatsApp and Business", prefs.enabled) { prefs.enabled = it },
-            switch("Only incoming calls", null, prefs.incomingOnly) { prefs.incomingOnly = it },
-            body("Microphone source (if the other person is faint, try the next one):"), source,
-            button("Record a 10-second test") {
-                val svc = RecorderService.instance
-                if (svc == null) toast("Turn on Call Recorder in Accessibility first (Setup tab)")
-                else { svc.testTake(); toast("Recording 10 s… speak now") }
-            }))
+            heading("WhatsApp calls (optional)"),
+            statusLine(!prefs.enabled || (a11yOk() && notifAccessOk()), if (!prefs.enabled) "Off"
+                else if (a11yOk() && notifAccessOk()) "On" else "On, but finish the 3 extra steps in Setup"),
+            body("Samsung's recorder handles SIM calls with no setup. WhatsApp calls are separate: One UI 9.5 adds " +
+                "Phone › Settings › Record calls in other apps; when your phone has it, turn that on and leave this " +
+                "off (the recordings are imported like SIM calls). Until then, this records WhatsApp through the " +
+                "microphone, which needs Accessibility access and catches the other side less clearly."),
+            switch("Record WhatsApp calls with the microphone", "Needs Accessibility + notification access", prefs.enabled) {
+                prefs.enabled = it; render()
+            },
+            *(if (!prefs.enabled) emptyArray<View>() else arrayOf<View>(
+                switch("Only incoming calls", null, prefs.incomingOnly) { prefs.incomingOnly = it },
+                body("Microphone source (if the other person is faint, try the next one):"), source,
+                button("Record a 10-second test") {
+                    val svc = RecorderService.instance
+                    if (svc == null) toast("Turn on Call Recorder in Accessibility first (Setup tab)")
+                    else { svc.testTake(); toast("Recording 10 s… speak now") }
+                }))))
     }
 
     private fun setup(col: LinearLayout) {
+        val readAudio = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
         col.addView(card(
-            heading("Permissions"),
-            step(micOk(), "Microphone + notifications", "Allow") {
-                val p = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            heading("One-time setup"),
+            step(shieldOk(), "Spam shield (call screening)", "Turn on") { requestShield() },
+            step(mediaOk(), "Read Samsung call recordings", "Allow") {
+                val p = mutableListOf(readAudio)
                 if (Build.VERSION.SDK_INT >= 33) p += Manifest.permission.POST_NOTIFICATIONS
                 perms.launch(p.toTypedArray())
             },
+            step(batteryOk(), "Run in background (never auto sleeping)", "Allow") {
+                if (batteryOk()) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                else startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            },
+            step(Build.VERSION.SDK_INT < 31 || manageMediaOk(), "Delete 7-day-old recordings without asking", "Allow") {
+                if (Build.VERSION.SDK_INT >= 31)
+                    startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:$packageName")))
+            }))
+        if (prefs.enabled) col.addView(card(
+            heading("WhatsApp microphone recording"),
+            step(micOk(), "Microphone", "Allow") { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
             step(notifAccessOk(), "Call detection (notification access)", "Open") {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             },
@@ -279,15 +300,6 @@ class MainActivity : AppCompatActivity() {
             },
             step(a11yOk(), "Recorder (Accessibility › Installed apps)", "Open") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            },
-            step(batteryOk(), "Run in background (never auto sleeping)", "Allow") {
-                if (batteryOk()) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                else startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-            },
-            step(shieldOk(), "Spam shield (call screening)", "Turn on") { requestShield() },
-            step(mediaOk(), "Read Samsung call recordings", "Allow") {
-                perms.launch(arrayOf(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-                                     else Manifest.permission.READ_EXTERNAL_STORAGE))
             }))
 
         val server = TextInputEditText(this).apply { setText(prefs.server); inputType = InputType.TYPE_TEXT_VARIATION_URI }
@@ -313,7 +325,7 @@ class MainActivity : AppCompatActivity() {
             button("Connect Google Drive", filled = true) { openUri(Uri.parse("${prefs.server}/drive/connect")) },
             button("Open Google Drive") { openUri(Uri.parse("https://drive.google.com/drive/my-drive")) }))
         loadDriveStatus(driveStatus)
-        col.addView(note("Version ${BuildConfig.VERSION_NAME}. Install updates over adb (Play Protect blocks sideloading here)."))
+        col.addView(note("Version ${BuildConfig.VERSION_NAME}. Updates install over this one with adb install -r; your settings stay."))
     }
 
     /** Reads /api/drive with the device token off the main thread and fills in the status line. */

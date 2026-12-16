@@ -42,7 +42,7 @@ class CallWatcher : NotificationListenerService() {
         val app = if (sbn.packageName == "com.whatsapp.w4b") "WhatsApp Business" else "WhatsApp"
         Log.i(TAG, "call active: $app incoming=$isIncoming")
         RecorderService.instance?.start(app, contact, isIncoming)
-            ?: Notifier.warn(this, "Call not recorded", "Turn on Call Recorder in Settings › Accessibility.")
+            ?: Notifier.warn(this, "WhatsApp call not recorded", "WhatsApp recording is on but Accessibility is off.")
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {

@@ -1,16 +1,15 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
     namespace = "gd.work.callrecorder"
-    compileSdk = 35
+    compileSdk = 37      // Android 17
 
     defaultConfig {
         applicationId = "gd.work.callrecorder"
         minSdk = 29          // Android 10+: scoped storage, MediaStore RELATIVE_PATH
-        targetSdk = 35
+        targetSdk = 37
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
         buildConfigField("String", "DEFAULT_SERVER", "\"https://callrecorder.work.gd\"")
@@ -37,7 +36,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 }
 
 dependencies {

@@ -48,18 +48,31 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
             requestPermissions(perms.toTypedArray(), 1)
         })
-        col.addView(text("2 · Call detection: allow notification access for Call Recorder"))
+        col.addView(text("2 · Call detection: Notification access › Call Recorder › On.\n" +
+            "If Android says \"Restricted setting\" (normal for apps not from the Play Store), do step 3 first, then retry."))
         col.addView(button("Open notification access") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
-        col.addView(text("3 · Recorder: turn on Call Recorder under Accessibility › Installed apps.\n" +
-            "Samsung shows \"Restricted setting\" for apps installed outside the Play Store: first open App info › ⋮ › " +
-            "Allow restricted settings, then come back here."))
-        col.addView(button("Open App info (allow restricted settings)") {
+        col.addView(text("3 · Allow restricted settings: App info › ⋮ (top right) › Allow restricted settings › confirm " +
+            "with your fingerprint/PIN. The ⋮ option only appears after Android has blocked step 2 or 4 once."))
+        col.addView(button("Open App info") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         })
+        col.addView(text("4 · Recorder: Accessibility › Installed apps › Call Recorder › On. It reads no screen content; " +
+            "it is how Android lets this app share the microphone with WhatsApp."))
         col.addView(button("Open Accessibility") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        col.addView(text("4 · Battery: set Call Recorder to Unrestricted so Samsung doesn't put it to sleep"))
-        col.addView(button("Open battery settings") {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        col.addView(text("5 · Battery: allow Call Recorder to run unrestricted so Samsung doesn't put it to sleep. " +
+            "Also add it to Settings › Battery › Background usage limits › Never auto sleeping apps."))
+        col.addView(button("Allow background running") {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            if (pm.isIgnoringBatteryOptimizations(packageName))
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            else startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        })
+        col.addView(text("6 · Test: records 10 s from the mic now and saves it under Test/. Speak, then play it in Files."))
+        col.addView(button("Record a 10-second test") {
+            val svc = RecorderService.instance
+            if (svc == null) Notifier.warn(this, "Recorder is off", "Turn on Call Recorder in Accessibility (step 4).")
+            else { svc.testTake(); status.text = "Recording 10 s test… speak now" }
         })
 
         col.addView(text("Vault (optional): ${prefs.server}"))

@@ -3,14 +3,22 @@
 #
 #   scp install.sh ubuntu@<VM IP>:~ && ssh ubuntu@<VM IP> bash install.sh
 #
-# Standalone (default): installs Docker, opens 80/443 in the host firewall, adds swap and unattended security
-# updates, then runs its own Caddy (Let's Encrypt) in front of the app.
-# MODE=shared bash install.sh  : old layout, behind another stack's Caddy on the `edge` network.
+# MODE is detected (override with MODE=standalone|shared bash install.sh):
+#  shared     - another container (the trader app's Caddy) already publishes port 80: no Caddy of our own; the app
+#               joins the `edge` network and that Caddy serves callrecorder.work.gd (trader repo PR #64).
+#  standalone - fresh VM: installs Docker, opens 80/443 in the host firewall, adds swap and unattended security
+#               updates, then runs its own Caddy (Let's Encrypt) in front of the app.
 #
 # Then: read-only deploy key -> clone /opt/call-recorder -> deploy/.env with fresh secrets (asks for your web
 # password) -> build + start -> AI sized to the VM -> 2-minute auto-deploy timer -> HTTPS check.
 set -Eeuo pipefail
-MODE="${MODE:-standalone}"
+MODE="${MODE:-auto}"
+OWN_CADDY=call-recorder-caddy-1
+if [ "$MODE" = auto ]; then
+  other80=""
+  command -v docker >/dev/null && other80=$(docker ps --filter publish=80 --format '{{.Names}}' 2>/dev/null | grep -vx "$OWN_CADDY" || true)
+  if [ -n "$other80" ]; then MODE=shared; else MODE=standalone; fi
+fi
 
 REPO_URL="git@github.com:suhasdhumal/call-recorder.git"
 DIR=/opt/call-recorder
@@ -57,9 +65,21 @@ fi
 command -v docker >/dev/null || die "docker not found"
 docker compose version >/dev/null || die "docker compose plugin missing"
 
-say "1/7 Network"
+say "1/7 Network (mode: $MODE)"
 docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
-echo "network 'edge' ✔ (mode: $MODE)"
+if [ "$MODE" = shared ]; then
+  docker rm -f "$OWN_CADDY" >/dev/null 2>&1 || true            # leftover from a standalone attempt
+  front=$(docker ps --filter publish=80 --format '{{.Names}}' | head -1)
+  echo "port 80 is served by '$front': using it as the front door"
+  if ! docker network inspect edge -f '{{range .Containers}}{{.Name}} {{end}}' | grep -qw "$front"; then
+    docker network connect edge "$front" && echo "connected '$front' to 'edge' (its compose file keeps it there, PR #64)"
+  fi
+  if ! docker exec "$front" sh -c 'grep -q RECORDER_DOMAIN /etc/caddy/Caddyfile' 2>/dev/null; then
+    echo "WARNING: '$front' has no callrecorder site block yet. Deploy the trader repo (PR #64):"
+    echo "         sudo systemctl start journal-autodeploy.service"
+  fi
+fi
+echo "network 'edge' ✔"
 
 say "2/7 Read-only deploy key and clone"
 if [ ! -d "$DIR/.git" ]; then
@@ -119,6 +139,8 @@ setenv() { grep -q "^$1=" "$ENV" || echo "$1=$2" >> "$ENV"; }    # never overwri
 if [ "$MODE" = standalone ]; then
   setenv COMPOSE_FILE docker-compose.yml:docker-compose.standalone.yml
   setenv RECORDER_DOMAIN "$DOMAIN"
+else
+  sed -i '/^COMPOSE_FILE=/d;/^RECORDER_DOMAIN=/d' "$ENV"      # shared: base compose file only, no own Caddy
 fi
 THREADS=$(( CPUS > 1 ? CPUS - 1 : 1 ))
 if [ "$CPUS" -ge 4 ]; then setenv WHISPER_MODEL small; else setenv WHISPER_MODEL base; fi
@@ -137,7 +159,10 @@ cd "$DIR/deploy"
 # recorder containers/volumes, by exact name; the trader's deploy-app-1, deploy-caddy-1 and its volumes are untouched.
 for c in deploy-recorder-1 deploy-worker-1 deploy-ollama-1; do docker rm -f "$c" >/dev/null 2>&1 || true; done
 for v in deploy_recorder-data deploy_whisper-models deploy_ollama-models; do docker volume rm "$v" >/dev/null 2>&1 || true; done
-docker compose up -d --build
+docker compose up -d --build --remove-orphans    # project "call-recorder" only: never the trader's containers
+if [ "$MODE" = shared ]; then
+  for v in call-recorder_caddy-data call-recorder_caddy-config; do docker volume rm "$v" >/dev/null 2>&1 || true; done
+fi
 
 say "5/7 Waiting for the app to be healthy"
 for i in $(seq 1 40); do

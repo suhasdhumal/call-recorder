@@ -1,0 +1,53 @@
+name: android
+# Builds the sideloaded Android app. On main, publishes the APK as a GitHub release (download it on the phone).
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "8.14.3"}
+      - name: Release keystore from secrets (optional; falls back to debug signing)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build APK + lint
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon assembleRelease lintRelease
+      - run: |
+          mkdir -p out && cp android/app/build/outputs/apk/release/app-release.apk "out/CallRecorder-${GITHUB_RUN_NUMBER}.apk"
+          sha256sum out/*.apk | tee out/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: {name: apk, path: out/}
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: apk, path: out}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: >
+          gh release create "android-${GITHUB_RUN_NUMBER}" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+          --title "Android app build ${GITHUB_RUN_NUMBER}" --notes "Sideload on the phone. Check SHA256SUMS."

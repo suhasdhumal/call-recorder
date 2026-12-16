@@ -96,3 +96,22 @@ def test_seven_day_retention(client, tmp_path):
     assert main.store.purge_older_than(7) == 1
     assert [x["id"] for x in client.get("/api/recordings").json()] == [new]
     assert not (tmp_path / "rec" / f"{old}.bin").exists()
+
+
+def test_device_token(tmp_path, monkeypatch):
+    import hashlib
+    from app import auth
+    tok = "phone-token-123"
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RECORDING_MASTER_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+    monkeypatch.setenv("APP_PASSWORD_HASH", auth.hash_password("pw-ok"))
+    monkeypatch.setenv("DEVICE_TOKEN_SHA256", hashlib.sha256(tok.encode()).hexdigest())
+    import app.config, app.main
+    importlib.reload(app.config); importlib.reload(app.main)
+    c = TestClient(app.main.app)
+    files = {"audio": ("a.m4a", b"\x00\x00\x00 ftypM4A", "audio/mp4")}
+    assert c.post("/api/recordings", files=files, headers={"authorization": "Bearer wrong"}).status_code == 401
+    r = c.post("/api/recordings", files=files, data={"call_app": "whatsapp", "source": "mic"},
+               headers={"authorization": f"Bearer {tok}"})
+    assert r.status_code == 201
+    assert c.get("/", headers={"authorization": f"Bearer {tok}"}, follow_redirects=False).status_code == 303  # pages need sign-in

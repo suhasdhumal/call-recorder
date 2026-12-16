@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">Records your WhatsApp calls automatically while a call is active. It reads no screen content; it only keeps the microphone available to Call Recorder during calls.</string>
+</resources>

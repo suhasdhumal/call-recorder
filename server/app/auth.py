@@ -47,5 +47,17 @@ class Lockout:
         self.fails.pop(ip, None)
 
 
+def token_ok(header: str, hashes: tuple) -> bool:
+    """`Authorization: Bearer <token>` from the Android app; only SHA-256 hashes live on the server."""
+    if not header.startswith("Bearer ") or not hashes:
+        return False
+    digest = hashlib.sha256(header[7:].strip().encode()).hexdigest()
+    return any(hmac.compare_digest(digest, h) for h in hashes)
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["hash"]:
     print(hash_password(getpass.getpass("New password: ")))
+elif __name__ == "__main__" and sys.argv[1:] == ["token"]:
+    tok = secrets.token_urlsafe(32)
+    print("Phone app token (enter once in the app):", tok)
+    print("Add to DEVICE_TOKEN_SHA256 in deploy/.env:  ", hashlib.sha256(tok.encode()).hexdigest())

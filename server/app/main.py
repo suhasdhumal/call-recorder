@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from .auth import Lockout, verify_password
+from .auth import Lockout, token_ok, verify_password
 from .config import settings
 from .store import Store
 
@@ -69,7 +69,10 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
     path = request.url.path
     open_paths = ("/login", "/healthz", "/static/", "/manifest.webmanifest", "/sw.js")
-    if not path.startswith(open_paths) and not request.session.get("owner"):
+    # The phone app authenticates with a bearer token (no cookie, so CSRF doesn't apply); only the API.
+    device = path.startswith("/api/") and token_ok(request.headers.get("authorization", ""),
+                                                    settings.device_token_hashes)
+    if not path.startswith(open_paths) and not device and not request.session.get("owner"):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "sign in first"}, status_code=401)
         return RedirectResponse("/login", status_code=303)

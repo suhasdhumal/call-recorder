@@ -331,6 +331,8 @@ def test_drive_client_from_web_page_and_sign_in_continues(client, tmp_path, monk
     assert st["configured"] is True and st["connected"] is False
     assert b"GOCSPX" not in main.store.kv_get(drive.CLIENT_KEY)                       # encrypted at rest
     assert cid in anon.get("/drive/connect", follow_redirects=False).headers["location"]
+    assert anon.delete("/api/drive/client").json()["configured"] is False                # mistyped: start over
+    assert "one-time setup" in anon.get("/drive/connect").text
 
 
 def test_device_token_cannot_change_google_client(tmp_path, monkeypatch):
@@ -347,3 +349,4 @@ def test_device_token_cannot_change_google_client(tmp_path, monkeypatch):
     r = c.post("/api/drive/client", headers=h, data={"client_id": "1234567-abcdefghijklmnopqrstuv.apps.googleusercontent.com",
                                                     "client_secret": "GOCSPX-abcdefghij"})
     assert r.status_code == 403
+    assert c.delete("/api/drive/client", headers=h).status_code == 403

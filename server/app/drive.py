@@ -124,6 +124,8 @@ def _http(method: str, url: str, *, data: bytes | None = None, headers: dict | N
         detail = e.read()[:500].decode(errors="replace")
         if e.code in (400, 401) and "invalid_grant" in detail:
             raise NeedsReconnect("Google refused the saved sign-in; reconnect Drive") from e
+        if e.code in (400, 401) and "invalid_client" in detail:
+            raise DriveError("Google rejected the client ID or secret: use Change Google client and paste them again") from e
         raise DriveError(f"{e.code} {detail}") from e
     return json.loads(body) if body else {}
 

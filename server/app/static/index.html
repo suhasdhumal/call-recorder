@@ -14,10 +14,13 @@
 <main>
   <section class="card" id="recorder">
     <h2>New recording</h2>
-    <p class="hint">WhatsApp/VoIP calls: put the call on <b>speaker</b>, or record on your tablet next to the phone.
-      Android blocks apps from capturing call audio directly.</p>
+    <p class="hint"><b>WhatsApp calls:</b> start recording, then put the WhatsApp call on <b>speaker</b> on this phone,
+      or record on the tablet placed next to the phone. Android and iOS block every app from tapping WhatsApp's audio
+      directly, so the sound is captured through the microphone.</p>
     <label>Title <input id="title" maxlength="200" placeholder="e.g. Call with broker"></label>
     <label>Contact <input id="contact" maxlength="200" placeholder="Name or number"></label>
+    <label>Folder <input id="folder" list="folderList" maxlength="60" placeholder="Auto: WhatsApp / 2026-12"></label>
+    <datalist id="folderList"></datalist>
     <label>App <select id="callApp"><option value="whatsapp">WhatsApp</option><option value="phone">Phone</option>
       <option value="meet">Meet / Zoom</option><option value="other">Other</option></select></label>
     <label class="check"><input type="checkbox" id="consent"> I told the other person this call is recorded</label>
@@ -32,8 +35,14 @@
     <label class="file">Import dialer recordings <input type="file" id="import" accept="audio/*" multiple></label>
     <p id="queue" class="hint"></p>
   </section>
+  <section class="card" id="device">
+    <h2>On this device <span class="hint" id="keepNote"></span></h2>
+    <ul id="localList"></ul>
+  </section>
   <section class="card" id="library">
-    <div class="row"><h2>Recordings</h2><input id="q" type="search" placeholder="Search title or contact"></div>
+    <h2>Vault <span class="hint" id="vaultNote"></span></h2>
+    <div class="row"><select id="folderFilter"><option value="">All folders</option></select>
+      <input id="q" type="search" placeholder="Search title or contact"></div>
     <ul id="list"></ul>
   </section>
 </main>

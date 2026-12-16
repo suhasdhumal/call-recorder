@@ -1,46 +1,56 @@
 "use strict";
-// Records with MediaRecorder, keeps every finished recording in IndexedDB until the server has it
-// (survives a dropped network or a closed tab), then lists/plays recordings from the vault.
+// Records with MediaRecorder. Every recording is kept ON THIS DEVICE (IndexedDB) for KEEP_DAYS and then deleted
+// automatically; it is also uploaded to the encrypted vault, which deletes its copy after the same period.
 const $ = id => document.getElementById(id);
+const KEEP_DAYS = 7, DAY = 86400000;
 const MIME = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+const APP_NAMES = { whatsapp: "WhatsApp", phone: "Phone", meet: "Meet", other: "Other" };
 let rec, stream, chunks = [], t0 = 0, tick, wakeLock, ctx, raf;
 
-// ---------- IndexedDB outbox ----------
+// ---------- IndexedDB: local recordings (kept KEEP_DAYS, uploaded flag tracks the vault copy) ----------
 const db = new Promise((ok, err) => {
-  const r = indexedDB.open("recorder", 1);
-  r.onupgradeneeded = () => r.result.createObjectStore("outbox", { keyPath: "key", autoIncrement: true });
+  const r = indexedDB.open("recorder", 2);
+  r.onupgradeneeded = () => {
+    const d = r.result;
+    if (d.objectStoreNames.contains("outbox")) d.deleteObjectStore("outbox");      // v1 layout
+    if (!d.objectStoreNames.contains("local")) d.createObjectStore("local", { keyPath: "key", autoIncrement: true });
+  };
   r.onsuccess = () => ok(r.result); r.onerror = () => err(r.error);
 });
 const tx = async (mode, fn) => { const d = await db; return new Promise((ok, err) => {
-  const t = d.transaction("outbox", mode); const req = fn(t.objectStore("outbox"));
+  const t = d.transaction("local", mode); const req = fn(t.objectStore("local"));
   t.oncomplete = () => ok(req && req.result); t.onerror = () => err(t.error); }); };
-const outboxAdd = item => tx("readwrite", s => s.add(item));
-const outboxAll = () => tx("readonly", s => s.getAll());
-const outboxDel = key => tx("readwrite", s => s.delete(key));
+const localAdd = item => tx("readwrite", s => s.add(item));
+const localAll = () => tx("readonly", s => s.getAll());
+const localPut = item => tx("readwrite", s => s.put(item));
+const localDel = key => tx("readwrite", s => s.delete(key));
+
+async function purgeLocal() {
+  const cutoff = Date.now() - KEEP_DAYS * DAY;
+  for (const it of await localAll()) if (it.savedAt < cutoff) await localDel(it.key);
+}
 
 async function flush() {
-  const items = await outboxAll();
-  $("queue").textContent = items.length ? `${items.length} waiting to upload…` : "";
-  for (const it of items) {
+  await purgeLocal();
+  for (const it of (await localAll()).filter(x => !x.uploaded)) {
     const fd = new FormData();
     fd.append("audio", it.blob, it.name);
-    for (const k of ["title", "contact", "source", "call_app", "duration_s", "consent", "device", "started_at"]) fd.append(k, it[k]);
+    for (const k of ["title", "contact", "source", "call_app", "duration_s", "consent", "device", "started_at", "folder"]) fd.append(k, it[k]);
     try {
       const r = await fetch("/api/recordings", { method: "POST", body: fd });
       if (r.status === 401) { location.href = "/login"; return; }
-      if (r.ok || r.status === 413 || r.status === 415) await outboxDel(it.key);   // done, or never acceptable
-      if (!r.ok) $("status").textContent = `Upload refused: ${(await r.json()).detail}`;
-    } catch { break; }   // offline: try again later
+      if (r.ok) { it.uploaded = true; await localPut(it); }
+      else { it.error = (await r.json()).detail; await localPut(it); }
+    } catch { break; }   // offline: the copy stays on the device, retried every minute
   }
-  const left = (await outboxAll()).length;
-  $("queue").textContent = left ? `${left} waiting to upload (offline?)` : "";
-  load();
+  renderLocal(); load();
 }
 window.addEventListener("online", flush);
 setInterval(flush, 60000);
 
 // ---------- recording ----------
-function fmt(s) { s = Math.floor(s); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }
+const fmt = s => { s = Math.floor(s); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+const autoFolder = (app, when) => `${APP_NAMES[app] || "Other"} / ${new Date(when).toISOString().slice(0, 7)}`;
 
 async function start() {
   if (!$("consent").checked && !confirm("Recording without telling the other person may be unlawful. Continue?")) return;
@@ -52,28 +62,29 @@ async function start() {
   rec = new MediaRecorder(stream, MIME ? { mimeType: MIME, audioBitsPerSecond: 32000 } : undefined);
   rec.ondataavailable = e => e.data.size && chunks.push(e.data);
   rec.onstop = save;
-  rec.start(5000);                                   // 5 s slices: little is lost if the tab is killed
+  rec.start(5000);
   t0 = Date.now();
   tick = setInterval(() => $("timer").textContent = fmt((Date.now() - t0) / 1000), 500);
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* optional */ }
   meter(stream);
   $("btnRec").disabled = true; $("btnStop").disabled = false;
-  $("status").textContent = "Recording… keep this screen open.";
+  $("status").textContent = $("callApp").value === "whatsapp"
+    ? "Recording… now switch the WhatsApp call to SPEAKER and keep this screen on." : "Recording… keep this screen on.";
 }
-
-function stop() { rec?.state !== "inactive" && rec.stop(); }
+const stop = () => { if (rec && rec.state !== "inactive") rec.stop(); };
 
 async function save() {
   clearInterval(tick); cancelAnimationFrame(raf); ctx?.close();
   stream.getTracks().forEach(t => t.stop()); wakeLock?.release?.();
   const type = (rec.mimeType || "audio/webm").split(";")[0];
-  const blob = new Blob(chunks, { type });
-  const startedAt = new Date(t0).toISOString();
-  await outboxAdd({ blob, name: `rec-${t0}.${type.split("/")[1]}`, title: $("title").value || `Call ${new Date(t0).toLocaleString()}`,
-    contact: $("contact").value, source: "speaker", call_app: $("callApp").value, duration_s: (Date.now() - t0) / 1000,
-    consent: $("consent").checked, device: navigator.userAgentData?.platform || navigator.platform || "", started_at: startedAt });
+  const app = $("callApp").value;
+  await localAdd({ blob: new Blob(chunks, { type }), name: `rec-${t0}.${type.split("/")[1]}`, savedAt: Date.now(), uploaded: false,
+    title: $("title").value || `${APP_NAMES[app]} call ${new Date(t0).toLocaleString()}`, contact: $("contact").value,
+    source: "speaker", call_app: app, duration_s: (Date.now() - t0) / 1000, consent: $("consent").checked,
+    device: navigator.userAgentData?.platform || navigator.platform || "", started_at: new Date(t0).toISOString(),
+    folder: $("folder").value.trim() || autoFolder(app, t0) });
   $("btnRec").disabled = false; $("btnStop").disabled = true; $("timer").textContent = "00:00";
-  $("status").textContent = "Saved on this device, uploading…";
+  $("status").textContent = `Saved on this device for ${KEEP_DAYS} days, uploading to the vault…`;
   $("title").value = ""; $("contact").value = ""; $("consent").checked = false;
   flush();
 }
@@ -92,32 +103,73 @@ function meter(s) {
 // ---------- import dialer recordings ----------
 $("import").addEventListener("change", async e => {
   for (const f of e.target.files) {
-    await outboxAdd({ blob: f, name: f.name, title: f.name.replace(/\.[^.]+$/, ""), contact: "", source: "import", call_app: "phone",
-      duration_s: 0, consent: false, device: "", started_at: new Date(f.lastModified).toISOString() });
+    await localAdd({ blob: f, name: f.name, savedAt: Date.now(), uploaded: false, title: f.name.replace(/\.[^.]+$/, ""),
+      contact: "", source: "import", call_app: "phone", duration_s: 0, consent: false, device: "",
+      started_at: new Date(f.lastModified).toISOString(), folder: $("folder").value.trim() || autoFolder("phone", f.lastModified) });
   }
   e.target.value = ""; flush();
 });
 
-// ---------- library ----------
+// ---------- UI helpers ----------
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const badge = (txt, cls = "") => el("span", { className: "badge " + cls, textContent: txt });
+const daysLeft = ms => Math.max(0, Math.ceil((ms + KEEP_DAYS * DAY - Date.now()) / DAY));
+
+async function renderLocal() {
+  const ul = $("localList"); ul.replaceChildren();
+  const items = (await localAll()).sort((a, b) => b.savedAt - a.savedAt);
+  $("keepNote").textContent = `· ${items.length} kept ${KEEP_DAYS} days, then deleted automatically`;
+  for (const it of items) {
+    const url = URL.createObjectURL(it.blob);
+    const h = el("div", {}, it.title, badge(it.folder), it.uploaded ? badge("in vault", "ok") : badge(it.error ? "upload refused" : "uploading…"));
+    const m = el("div", { className: "meta" }, `${new Date(it.started_at).toLocaleString()} · ${fmt(it.duration_s)} · `,
+      el("span", { className: daysLeft(it.savedAt) <= 1 ? "left" : "", textContent: `${daysLeft(it.savedAt)} day(s) left on device` }));
+    const a = el("audio", { controls: true, preload: "none", src: url });
+    const dl = el("a", { href: url, download: it.name, textContent: "Save file", className: "badge" });
+    const del = el("button", { className: "ghost", textContent: "Remove from device" });
+    del.onclick = async () => { if (confirm("Remove the copy on this device? The vault copy stays.")) { await localDel(it.key); renderLocal(); } };
+    ul.append(el("li", {}, h, m, a, dl, del));
+  }
+}
+
+async function loadFolders() {
+  const r = await fetch("/api/folders"); if (!r.ok) return;
+  const list = await r.json(), sel = $("folderFilter"), cur = sel.value;
+  sel.replaceChildren(el("option", { value: "", textContent: "All folders" }),
+    ...list.map(f => el("option", { value: f.folder, textContent: `${f.folder} (${f.n})` })));
+  sel.value = cur;
+  $("folderList").replaceChildren(...list.map(f => el("option", { value: f.folder })));
+}
+
 async function load() {
-  const r = await fetch("/api/recordings?q=" + encodeURIComponent($("q").value));
+  const r = await fetch(`/api/recordings?q=${encodeURIComponent($("q").value)}&folder=${encodeURIComponent($("folderFilter").value)}`);
   if (r.status === 401) { location.href = "/login"; return; }
   const ul = $("list"); ul.replaceChildren();
   for (const x of await r.json()) {
-    const li = document.createElement("li");
-    const h = document.createElement("div"); h.textContent = x.title;
-    for (const [txt, cls] of [[x.call_app, ""], [x.consent ? "consent" : "no consent", x.consent ? "ok" : ""]]) {
-      if (!txt) continue; const b = document.createElement("span"); b.className = "badge " + cls; b.textContent = txt; h.append(b); }
-    const m = document.createElement("div"); m.className = "meta";
-    m.textContent = `${new Date(x.started_at).toLocaleString()} · ${x.contact || "—"} · ${fmt(x.duration_s)} · ${(x.bytes / 1048576).toFixed(1)} MB`;
-    const a = document.createElement("audio"); a.controls = true; a.preload = "none"; a.src = `/api/recordings/${x.id}/audio`;
-    const del = document.createElement("button"); del.className = "ghost"; del.textContent = "Delete";
-    del.onclick = async () => { if (confirm("Delete this recording for good?")) { await fetch(`/api/recordings/${x.id}`, { method: "DELETE" }); load(); } };
-    li.append(h, m, a, del); ul.append(li);
+    const h = el("div", {}, x.title, badge(x.folder), x.call_app ? badge(x.call_app) : "", badge(x.consent ? "consent" : "no consent", x.consent ? "ok" : ""));
+    const m = el("div", { className: "meta", textContent:
+      `${new Date(x.started_at).toLocaleString()} · ${x.contact || "—"} · ${fmt(x.duration_s)} · ${(x.bytes / 1048576).toFixed(1)} MB` });
+    const a = el("audio", { controls: true, preload: "none", src: `/api/recordings/${x.id}/audio` });
+    const mv = el("button", { className: "ghost", textContent: "Move" });
+    mv.onclick = async () => { const f = prompt("Move to folder", x.folder); if (!f) return;
+      const fd = new FormData(); fd.append("folder", f);
+      const r = await fetch(`/api/recordings/${x.id}`, { method: "PATCH", body: fd });
+      if (!r.ok) alert((await r.json()).detail); load(); };
+    const del = el("button", { className: "ghost", textContent: "Delete" });
+    del.onclick = async () => { if (confirm("Delete this recording from the vault for good?")) { await fetch(`/api/recordings/${x.id}`, { method: "DELETE" }); load(); } };
+    ul.append(el("li", {}, h, m, a, mv, del));
   }
+  loadFolders();
 }
+
 let qt; $("q").addEventListener("input", () => { clearTimeout(qt); qt = setTimeout(load, 250); });
+$("folderFilter").addEventListener("change", load);
+$("callApp").addEventListener("change", () => $("folder").placeholder = "Auto: " + autoFolder($("callApp").value, Date.now()));
 $("btnRec").onclick = start; $("btnStop").onclick = stop;
 if (!window.MediaRecorder) { $("btnRec").disabled = true; $("status").textContent = "This browser can't record audio."; }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+navigator.storage?.persist?.();      // ask the browser not to evict local recordings under storage pressure
+fetch("/api/config").then(r => r.ok && r.json()).then(c => c && ($("vaultNote").textContent =
+  c.retention_days ? `· auto-deleted after ${c.retention_days} days` : "· kept until you delete"));
+$("callApp").dispatchEvent(new Event("change"));
 flush();

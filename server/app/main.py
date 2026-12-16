@@ -1,4 +1,5 @@
 """Call Recorder: owner-only vault for call recordings made on phone/tablet (PWA) or imported from the dialer."""
+import asyncio
 import logging
 import re
 import secrets
@@ -21,6 +22,16 @@ ALLOWED_MIME = {"audio/webm", "audio/ogg", "audio/mp4", "audio/x-m4a", "audio/aa
                 "audio/x-wav", "audio/amr", "audio/3gpp"}
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
+FOLDER_RE = re.compile(r"^[\w\u0900-\u097F .\-/()&]{1,60}$")   # letters/digits incl. Devanagari, spaces, a few separators
+
+
+def clean_folder(name: str) -> str:
+    name = " / ".join(p.strip() for p in (name or "").split("/") if p.strip())
+    if not name:
+        return "Unsorted"
+    if not FOLDER_RE.match(name):
+        raise HTTPException(422, "folder names: letters, digits, spaces and . - / ( ) & only, max 60")
+    return name
 
 if not settings.master_key:
     raise RuntimeError("RECORDING_MASTER_KEY is not set (see deploy/.env.example)")
@@ -30,10 +41,19 @@ store = Store(settings.data_dir, settings.master_key)
 
 @asynccontextmanager
 async def lifespan(_app):
-    n = store.purge_older_than(settings.retention_days)
-    if n:
-        log.info("retention: removed %d recordings", n)
+    async def purge_loop():
+        while True:          # hourly: a recording is gone at most 1 hour after its RETENTION_DAYS are up
+            try:
+                n = await asyncio.to_thread(store.purge_older_than, settings.retention_days)
+                if n:
+                    log.info("retention: deleted %d recordings older than %d days", n, settings.retention_days)
+            except Exception:  # keep the loop alive; the next hour retries
+                log.exception("retention purge failed")
+            await asyncio.sleep(3600)
+
+    task = asyncio.create_task(purge_loop())
     yield
+    task.cancel()
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -114,9 +134,19 @@ def logout(request: Request):
     return RedirectResponse("/login", status_code=303)
 
 
+@app.get("/api/config")
+def config():
+    return {"retention_days": settings.retention_days}
+
+
+@app.get("/api/folders")
+def folders():
+    return store.folders()
+
+
 @app.get("/api/recordings")
-def list_recordings(q: str = ""):
-    return store.list(q=q[:100])
+def list_recordings(q: str = "", folder: str = ""):
+    return store.list(q=q[:100], folder=folder[:60])
 
 
 @app.post("/api/recordings", status_code=201)
@@ -124,7 +154,7 @@ async def upload(audio: UploadFile = File(...), title: str = Form("", max_length
                  contact: str = Form("", max_length=200), source: str = Form("mic", pattern="^(mic|speaker|import)$"),
                  call_app: str = Form("", max_length=30), duration_s: float = Form(0, ge=0, le=86400),
                  consent: bool = Form(False), device: str = Form("", max_length=100),
-                 started_at: str = Form("", max_length=40)):
+                 started_at: str = Form("", max_length=40), folder: str = Form("", max_length=60)):
     mime = (audio.content_type or "").split(";")[0].strip().lower()
     if mime not in ALLOWED_MIME:
         raise HTTPException(415, f"unsupported audio type {mime!r}")
@@ -136,7 +166,7 @@ async def upload(audio: UploadFile = File(...), title: str = Form("", max_length
         raise HTTPException(400, "empty recording")
     row = store.add(data, mime=mime, title=title or (audio.filename or "Recording"), contact=contact,
                     source=source, call_app=call_app, duration_s=duration_s, consent=consent, device=device,
-                    started_at=started_at)
+                    started_at=started_at, folder=clean_folder(folder))
     return row
 
 
@@ -152,6 +182,13 @@ def audio(rid: str):
     row = _get(rid)
     return Response(store.audio(rid), media_type=row["mime"],
                     headers={"Content-Disposition": f'inline; filename="{rid}"', "Cache-Control": "private, no-store"})
+
+
+@app.patch("/api/recordings/{rid}")
+def move(rid: str, folder: str = Form(..., max_length=60)):
+    _get(rid)
+    store.move(rid, clean_folder(folder))
+    return store.get(rid)
 
 
 @app.delete("/api/recordings/{rid}", status_code=204)

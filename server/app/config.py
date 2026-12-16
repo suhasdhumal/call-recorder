@@ -24,7 +24,7 @@ class Settings:
     # Master key wraps a fresh per-recording data key (envelope encryption). Back it up off the VM.
     master_key: bytes = field(default_factory=lambda: _b64key("RECORDING_MASTER_KEY"))
     max_upload_mb: int = field(default_factory=lambda: int(os.environ.get("MAX_UPLOAD_MB", "200")))
-    retention_days: int = field(default_factory=lambda: int(os.environ.get("RETENTION_DAYS", "0")))  # 0 = keep
+    retention_days: int = field(default_factory=lambda: int(os.environ.get("RETENTION_DAYS", "7")))  # 0 = keep forever
     cookie_secure: bool = field(default_factory=lambda: os.environ.get("COOKIE_SECURE", "1") == "1")
 
 

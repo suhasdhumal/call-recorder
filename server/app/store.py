@@ -1,4 +1,6 @@
 """Recording metadata in SQLite; audio as encrypted files under DATA_DIR/rec."""
+from __future__ import annotations
+
 import sqlite3
 import uuid
 from contextlib import closing
@@ -19,13 +21,14 @@ CREATE TABLE IF NOT EXISTS recordings (
   duration_s REAL NOT NULL DEFAULT 0,
   consent INTEGER NOT NULL DEFAULT 0,           -- other party was told it is recorded
   device TEXT NOT NULL DEFAULT '',
+  folder TEXT NOT NULL DEFAULT 'Unsorted',
   started_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rec_started ON recordings(started_at DESC);
 """
 FIELDS = ("id", "title", "contact", "source", "call_app", "mime", "bytes", "duration_s", "consent", "device",
-          "started_at", "created_at")
+          "folder", "started_at", "created_at")
 
 
 class Store:
@@ -36,6 +39,11 @@ class Store:
         self.key = master_key
         with closing(self._db()) as db:
             db.executescript(SCHEMA)
+            cols = {r[1] for r in db.execute("PRAGMA table_info(recordings)")}
+            if "folder" not in cols:                      # upgrade a pre-folder database in place
+                db.execute("ALTER TABLE recordings ADD COLUMN folder TEXT NOT NULL DEFAULT 'Unsorted'")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_rec_folder ON recordings(folder)")
+            db.commit()
 
     def _db(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.db_path)
@@ -44,28 +52,42 @@ class Store:
         return db
 
     def add(self, audio: bytes, *, mime: str, title: str, contact: str, source: str, call_app: str,
-            duration_s: float, consent: bool, device: str, started_at: str) -> dict:
+            duration_s: float, consent: bool, device: str, started_at: str,
+            folder: str = "Unsorted") -> dict:
         rid = uuid.uuid4().hex
         tmp = self.dir / f"{rid}.part"
         tmp.write_bytes(crypto.encrypt(self.key, rid, audio))
         tmp.replace(self.dir / f"{rid}.bin")          # atomic: no half-written recordings
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         row = dict(id=rid, title=title, contact=contact, source=source, call_app=call_app, mime=mime,
-                   bytes=len(audio), duration_s=duration_s, consent=int(consent), device=device,
+                   bytes=len(audio), duration_s=duration_s, consent=int(consent), device=device, folder=folder or "Unsorted",
                    started_at=started_at or now, created_at=now)
         with closing(self._db()) as db, db:
             db.execute(f"INSERT INTO recordings ({','.join(FIELDS)}) VALUES ({','.join('?' * len(FIELDS))})",
                        [row[f] for f in FIELDS])
         return row
 
-    def list(self, q: str = "", limit: int = 200) -> list[dict]:
-        sql, args = "SELECT * FROM recordings", []
+    def list(self, q: str = "", folder: str = "", limit: int = 500) -> list[dict]:
+        where, args = [], []
         if q:
-            sql += " WHERE title LIKE ? OR contact LIKE ?"
-            args = [f"%{q}%", f"%{q}%"]
+            where.append("(title LIKE ? OR contact LIKE ?)")
+            args += [f"%{q}%", f"%{q}%"]
+        if folder:
+            where.append("folder = ?")
+            args.append(folder)
+        sql = "SELECT * FROM recordings" + (" WHERE " + " AND ".join(where) if where else "")
         sql += " ORDER BY started_at DESC LIMIT ?"
         with closing(self._db()) as db:
             return [dict(r) for r in db.execute(sql, [*args, limit])]
+
+    def folders(self) -> list[dict]:
+        with closing(self._db()) as db:
+            return [dict(r) for r in db.execute(
+                "SELECT folder, COUNT(*) AS n FROM recordings GROUP BY folder ORDER BY folder")]
+
+    def move(self, rid: str, folder: str) -> None:
+        with closing(self._db()) as db, db:
+            db.execute("UPDATE recordings SET folder=? WHERE id=?", (folder, rid))
 
     def get(self, rid: str) -> dict | None:
         with closing(self._db()) as db:
@@ -86,7 +108,7 @@ class Store:
             return 0
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         with closing(self._db()) as db:
-            ids = [r["id"] for r in db.execute("SELECT id FROM recordings WHERE started_at < ?", (cutoff,))]
+            ids = [r["id"] for r in db.execute("SELECT id FROM recordings WHERE created_at < ?", (cutoff,))]
         for rid in ids:
             self.delete(rid)
         return len(ids)

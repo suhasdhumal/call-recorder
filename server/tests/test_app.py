@@ -68,3 +68,31 @@ def test_tampered_file_fails(client, tmp_path):
         crypto.decrypt(key, "a" * 32, bytes(blob))
     with pytest.raises(Exception):                                         # id is bound as AAD
         crypto.decrypt(key, "b" * 32, crypto.encrypt(key, "a" * 32, b"hello"))
+
+
+def test_folders_and_move(client):
+    login(client)
+    up = lambda folder: client.post("/api/recordings", files={"audio": ("a.ogg", b"OggS1", "audio/ogg")},
+                                    data={"title": "t", "folder": folder})
+    assert up("WhatsApp / 2026-12").json()["folder"] == "WhatsApp / 2026-12"
+    assert up("").json()["folder"] == "Unsorted"
+    assert up("कुटुंब").status_code == 201                                  # Marathi folder names work
+    assert up("../../etc<x>").status_code == 422
+    rid = up("Work").json()["id"]
+    assert client.patch(f"/api/recordings/{rid}", data={"folder": "Broker/Dhan"}).json()["folder"] == "Broker / Dhan"
+    assert [x["id"] for x in client.get("/api/recordings?folder=Broker / Dhan").json()] == [rid]
+    assert {f["folder"] for f in client.get("/api/folders").json()} >= {"Unsorted", "Broker / Dhan"}
+
+
+def test_seven_day_retention(client, tmp_path):
+    import sqlite3
+    from app import main
+    login(client)
+    assert client.get("/api/config").json() == {"retention_days": 7}
+    old = client.post("/api/recordings", files={"audio": ("a.ogg", b"OggS1", "audio/ogg")}).json()["id"]
+    new = client.post("/api/recordings", files={"audio": ("a.ogg", b"OggS2", "audio/ogg")}).json()["id"]
+    with sqlite3.connect(tmp_path / "recorder.db") as db:
+        db.execute("UPDATE recordings SET created_at='2020-01-01T00:00:00+00:00' WHERE id=?", (old,))
+    assert main.store.purge_older_than(7) == 1
+    assert [x["id"] for x in client.get("/api/recordings").json()] == [new]
+    assert not (tmp_path / "rec" / f"{old}.bin").exists()

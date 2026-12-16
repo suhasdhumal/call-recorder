@@ -63,22 +63,17 @@ class Store:
                    bytes=len(audio), duration_s=duration_s, consent=int(consent), device=device, folder=folder or "Unsorted",
                    started_at=started_at or now, created_at=now)
         with closing(self._db()) as db, db:
-            db.execute(f"INSERT INTO recordings ({','.join(FIELDS)}) VALUES ({','.join('?' * len(FIELDS))})",
+            db.execute("INSERT INTO recordings (id, title, contact, source, call_app, mime, bytes, duration_s, consent, "
+                       "device, folder, started_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        [row[f] for f in FIELDS])
         return row
 
     def list(self, q: str = "", folder: str = "", limit: int = 500) -> list[dict]:
-        where, args = [], []
-        if q:
-            where.append("(title LIKE ? OR contact LIKE ?)")
-            args += [f"%{q}%", f"%{q}%"]
-        if folder:
-            where.append("folder = ?")
-            args.append(folder)
-        sql = "SELECT * FROM recordings" + (" WHERE " + " AND ".join(where) if where else "")
-        sql += " ORDER BY started_at DESC LIMIT ?"
+        # One static statement; empty filters match everything. All values are bound parameters.
+        sql = ("SELECT * FROM recordings WHERE (:q = '' OR title LIKE :like OR contact LIKE :like) "
+               "AND (:folder = '' OR folder = :folder) ORDER BY started_at DESC LIMIT :limit")
         with closing(self._db()) as db:
-            return [dict(r) for r in db.execute(sql, [*args, limit])]
+            return [dict(r) for r in db.execute(sql, {"q": q, "like": f"%{q}%", "folder": folder, "limit": limit})]
 
     def folders(self) -> list[dict]:
         with closing(self._db()) as db:

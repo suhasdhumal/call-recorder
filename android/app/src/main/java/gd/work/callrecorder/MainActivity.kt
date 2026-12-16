@@ -1,104 +1,246 @@
 package gd.work.callrecorder
 
 import android.Manifest
-import android.app.Activity
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
-import android.widget.ArrayAdapter
 import android.widget.TextView
-import android.widget.AdapterView
-import android.view.View
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-/** One setup screen: permissions checklist, vault settings, recording options. No layout XML needed. */
-class MainActivity : Activity() {
-    private lateinit var status: TextView
+/** Four tabs, built in code (no layout XML): Home, Assistant, Record, Setup. */
+class MainActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
+    private lateinit var content: FrameLayout
+    private lateinit var pill: TextView
+    private lateinit var nav: BottomNavigationView
+    private var tab = TAB_HOME
+
+    private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { render() }
+    private val role = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        Workers.syncScreening(this); render()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         Notifier.channels(this)
         Workers.schedule(this)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
-        fun text(s: String, size: Float = 14f) = TextView(this).apply { this.text = s; textSize = size; setPadding(0, 16, 0, 8) }
-        fun button(s: String, f: () -> Unit) = Button(this).apply { this.text = s; setOnClickListener { f() } }
+        Workers.scheduleAssistant(this)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        status = text("", 15f)
-        col.addView(text("Call Recorder", 22f))
-        col.addView(status)
-
-        col.addView(text("1 · Microphone and notifications"))
-        col.addView(button("Allow microphone + notifications") {
-            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-            requestPermissions(perms.toTypedArray(), 1)
-        })
-        col.addView(text("2 · Call detection: Notification access › Call Recorder › On.\n" +
-            "If Android says \"Restricted setting\" (normal for apps not from the Play Store), do step 3 first, then retry."))
-        col.addView(button("Open notification access") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
-        col.addView(text("3 · Allow restricted settings: App info › ⋮ (top right) › Allow restricted settings › confirm " +
-            "with your fingerprint/PIN. The ⋮ option only appears after Android has blocked step 2 or 4 once."))
-        col.addView(button("Open App info") {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        })
-        col.addView(text("4 · Recorder: Accessibility › Installed apps › Call Recorder › On. It reads no screen content; " +
-            "it is how Android lets this app share the microphone with WhatsApp."))
-        col.addView(button("Open Accessibility") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        col.addView(text("5 · Battery: allow Call Recorder to run unrestricted so Samsung doesn't put it to sleep. " +
-            "Also add it to Settings › Battery › Background usage limits › Never auto sleeping apps."))
-        col.addView(button("Allow background running") {
-            val pm = getSystemService(android.os.PowerManager::class.java)
-            if (pm.isIgnoringBatteryOptimizations(packageName))
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-            else startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-        })
-        col.addView(text("6 · Test: records 10 s from the mic now and saves it under Test/. Speak, then play it in Files."))
-        col.addView(button("Record a 10-second test") {
-            val svc = RecorderService.instance
-            if (svc == null) Notifier.warn(this, "Recorder is off", "Turn on Call Recorder in Accessibility (step 4).")
-            else { svc.testTake(); status.text = "Recording 10 s test… speak now" }
-        })
-
-        col.addView(text("Vault (optional): ${prefs.server}"))
-        val server = EditText(this).apply { setText(prefs.server); inputType = InputType.TYPE_TEXT_VARIATION_URI }
-        val token = EditText(this).apply {
-            hint = "Device token from the server"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            if (prefs.token.isNotBlank()) hint = "Token saved (enter a new one to replace)"
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(color(R.color.bg)) }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(color(R.color.brand_dark), color(R.color.brand), color(R.color.accent))).apply {
+                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat())
+            }
         }
-        col.addView(server); col.addView(token)
-        col.addView(button("Save vault settings") {
-            prefs.server = server.text.toString()
-            if (token.text.isNotBlank()) prefs.token = token.text.toString()
-            token.setText(""); Workers.uploadNow(this); refresh()
+        header.addView(TextView(this).apply {
+            text = "Call Recorder"; textSize = 26f; setTypeface(typeface, Typeface.BOLD); setTextColor(0xFFFFFFFF.toInt())
         })
+        header.addView(TextView(this).apply {
+            text = "Screens spam · records · transcribes · summarises"; textSize = 13f; setTextColor(0xCCFFFFFF.toInt())
+        })
+        pill = TextView(this).apply {
+            textSize = 13f; setTextColor(0xFFFFFFFF.toInt()); setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0x33FFFFFF) }
+        }
+        header.addView(pill, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        root.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        col.addView(text("Recording"))
-        col.addView(CheckBox(this).apply {
-            text = "Record WhatsApp calls automatically"; isChecked = prefs.enabled
-            setOnCheckedChangeListener { _, v -> prefs.enabled = v; refresh() }
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        nav = BottomNavigationView(this).apply {
+            menu.add(0, TAB_HOME, 0, "Home").setIcon(R.drawable.ic_tab_home)
+            menu.add(0, TAB_ASSIST, 1, "Assistant").setIcon(R.drawable.ic_tab_shield)
+            menu.add(0, TAB_RECORD, 2, "Record").setIcon(R.drawable.ic_tab_record)
+            menu.add(0, TAB_SETUP, 3, "Setup").setIcon(R.drawable.ic_tab_setup)
+            setOnItemSelectedListener { tab = it.itemId; render(); true }
+        }
+        root.addView(nav, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            header.setPadding(dp(22), bars.top + dp(18), dp(22), dp(22))
+            insets
+        }
+        setContentView(root)
+        tab = savedInstanceState?.getInt("tab") ?: if (missingSteps().isEmpty()) TAB_HOME else TAB_SETUP
+        nav.selectedItemId = tab
+    }
+
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt("tab", tab) }
+    override fun onResume() { super.onResume(); render() }
+
+    // ---------------- state ----------------
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    private fun micOk() = granted(Manifest.permission.RECORD_AUDIO)
+    private fun notifAccessOk() = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+    private fun a11yOk() = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        .contains(ComponentName(this, RecorderService::class.java).flattenToString())
+    private fun batteryOk() = getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+    private fun roleManager() = getSystemService(RoleManager::class.java)
+    private fun shieldOk() = roleManager()?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
+    private fun smsOk() = granted(Manifest.permission.SEND_SMS)
+    private fun mediaOk() = SimCalls.canRead(this)
+    private fun manageMediaOk() = Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this)
+
+    private fun missingSteps(): List<String> = buildList {
+        if (!micOk()) add("microphone")
+        if (!notifAccessOk()) add("call detection")
+        if (!a11yOk()) add("recorder")
+        if (!shieldOk()) add("spam shield")
+        if (prefs.importSimCalls && !mediaOk()) add("SIM-call import")
+        if (prefs.token.isBlank()) add("vault")
+    }
+
+    private fun render() {
+        val missing = missingSteps()
+        pill.text = if (missing.isEmpty()) "●  Protected and recording" else "●  ${missing.size} step(s) left: ${missing.joinToString()}"
+        content.removeAllViews()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(24)) }
+        when (tab) {
+            TAB_ASSIST -> assistant(col)
+            TAB_RECORD -> record(col)
+            TAB_SETUP -> setup(col)
+            else -> home(col)
+        }
+        content.addView(ScrollView(this).apply { isFillViewport = true; addView(col) })
+    }
+
+    // ---------------- tabs ----------------
+    private fun home(col: LinearLayout) {
+        val screened = ScreeningLog.recent(this, prefs.keepDays)
+        val queued = Storage.queueDir(this).listFiles()?.size ?: 0
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(stat("${Storage.countLocal(this@MainActivity)}", "WhatsApp\nrecordings"))
+            addView(stat("${screened.count { it.optString("action") != "allow" }}", "spam calls\nstopped (7 d)"))
+            addView(stat("$queued", "waiting to\nupload"))
         })
-        col.addView(CheckBox(this).apply {
-            text = "Only incoming calls"; isChecked = prefs.incomingOnly
-            setOnCheckedChangeListener { _, v -> prefs.incomingOnly = v }
-        })
-        col.addView(text("Microphone source (if the other person is faint, try the next one):"))
-        col.addView(Spinner(this).apply {
+        col.addView(card(
+            heading("Recent screened calls"),
+            *(if (screened.isEmpty()) arrayOf(body(if (shieldOk()) "Nothing screened yet. Calls from unknown numbers you allow ring as usual."
+                    else "Spam shield is off. Turn it on in the Assistant tab."))
+              else screened.take(8).map { screenedRow(it) }.toTypedArray())))
+        col.addView(card(
+            heading("Your calls, understood"),
+            body("Each recorded call is transcribed on your own server in English, Hindi, Marathi or Hinglish, then " +
+                "summarised in English with a second summary in the call's language, plus action items. With Google " +
+                "Drive connected, the notes land in Drive › Call Recorder › month › app."),
+            button("Open my vault", filled = true) { openUri(Uri.parse(prefs.server)) }))
+        col.addView(note("Recordings are deleted from this phone and the vault after ${prefs.keepDays} days. Tell people when a " +
+            "call is recorded: their voice is their personal data (DPDP Act 2023)."))
+    }
+
+    private fun assistant(col: LinearLayout) {
+        col.addView(card(
+            heading("Spam shield"),
+            statusLine(shieldOk(), if (shieldOk()) "On: Call Recorder screens incoming calls" else "Off"),
+            body("Android lets Call Recorder look at every incoming call from a number that is NOT in your contacts, " +
+                "and decide in a split second: ring, ring silently, or reject. Your contacts always ring."),
+            if (shieldOk()) button("Change spam app") { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+            else button("Turn on spam shield", filled = true) { requestShield() }))
+
+        val chips = ChipGroup(this).apply { isSingleSelection = true; isSelectionRequired = true }
+        listOf("Ring", "Ring silently", "Reject").forEachIndexed { i, label ->
+            chips.addView(Chip(this).apply {
+                id = View.generateViewId(); text = label; isCheckable = true; isChecked = prefs.unknownAction == i
+                setOnCheckedChangeListener { _, on -> if (on) { prefs.unknownAction = i; render() } }
+            })
+        }
+        val synced = if (prefs.rulesSyncedAt == 0L) "never synced" else "synced ${ago(prefs.rulesSyncedAt)}"
+        col.addView(card(
+            heading("Rules"),
+            switch("Block my spam list", "${prefs.blockList.size} numbers from your vault, including ones the AI " +
+                "flagged after a call ($synced)", prefs.screenBlockList) { prefs.screenBlockList = it },
+            switch("Reject telemarketers", "TRAI 140-series promotional numbers", prefs.screenTelemarketing) { prefs.screenTelemarketing = it },
+            switch("Silence international numbers", "Calls from outside +91 still show, without ringing", prefs.screenInternational) { prefs.screenInternational = it },
+            body("Other unknown numbers:"), chips,
+            button("Sync spam list now") { Workers.syncScreening(this); toast("Syncing…") }))
+
+        val sms = TextInputEditText(this).apply { setText(prefs.smsText); minLines = 2 }
+        col.addView(card(
+            heading("Reply on my behalf"),
+            body("When an unknown mobile number is rejected (\"Reject\" above), text it this message so a real person " +
+                "can tell you who they are. Spam and telemarketers never get a reply: that would confirm your number is live."),
+            switch("Auto-reply by SMS", if (smsOk()) "Uses your SIM; normal SMS charges apply" else "Needs SMS permission",
+                prefs.smsReply && smsOk()) { on ->
+                prefs.smsReply = on
+                if (on && !smsOk()) perms.launch(arrayOf(Manifest.permission.SEND_SMS))
+            },
+            input("Message", sms),
+            button("Save message") { prefs.smsText = sms.text.toString().ifBlank { Prefs.DEFAULT_SMS }; toast("Saved") }))
+
+        col.addView(card(
+            heading("AI voice answering"),
+            body("No Android app can speak into a SIM call, including Samsung's or Google's own screeners on other " +
+                "phones, which are built into the system. A real AI voice needs your operator to forward rejected " +
+                "(busy) calls to a cloud number that the assistant on your server answers. Set up \"Forward when busy\" " +
+                "in Phone › Settings › Supplementary services once that number exists.")))
+    }
+
+    private fun record(col: LinearLayout) {
+        col.addView(card(
+            heading("Regular SIM calls"),
+            statusLine(prefs.importSimCalls && mediaOk(), if (!prefs.importSimCalls) "Import off"
+                else if (mediaOk()) "Importing Samsung call recordings" else "Needs access to audio files"),
+            body("Samsung's Phone app records both sides of a SIM call clearly. Turn on Phone › ⋮ › Settings › " +
+                "Record calls › Auto record calls, and Call Recorder sends each new recording to your vault for the " +
+                "transcript and summary."),
+            switch("Import Samsung call recordings", "From Recordings/Call", prefs.importSimCalls) { prefs.importSimCalls = it },
+            if (!mediaOk()) button("Allow access to recordings", filled = true) {
+                perms.launch(arrayOf(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+                                     else Manifest.permission.READ_EXTERNAL_STORAGE))
+            } else button("Open Phone call settings") {
+                runCatching { startActivity(Intent(TelecomManager.ACTION_SHOW_CALL_SETTINGS)) }
+            },
+            if (Build.VERSION.SDK_INT >= 31 && !manageMediaOk()) button("Let it delete old ones without asking") {
+                if (Build.VERSION.SDK_INT >= 31)
+                    startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:$packageName")))
+            } else body("Samsung recordings older than ${prefs.keepDays} days are deleted from the phone after one tap " +
+                "on the reminder.")))
+
+        val source = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Voice recognition (default)", "Microphone", "Voice communication", "Camcorder"))
             setSelection(prefs.audioSource)
@@ -106,24 +248,191 @@ class MainActivity : Activity() {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { prefs.audioSource = pos }
                 override fun onNothingSelected(p: AdapterView<*>?) = Unit
             }
-        })
-        col.addView(text("Recordings are saved in ${Storage.rootLabel}/<App>/<month>/ and deleted from this phone " +
-            "after ${prefs.keepDays} days. The vault deletes its copy after its own retention (7 days).\n\n" +
-            "Tell the other person when a call is recorded: their voice is their personal data (DPDP Act 2023)."))
-
-        setContentView(ScrollView(this).apply { addView(col, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) })
+        }
+        col.addView(card(
+            heading("WhatsApp calls"),
+            statusLine(a11yOk() && notifAccessOk(), if (a11yOk() && notifAccessOk()) "Ready" else "Finish Setup first"),
+            switch("Record WhatsApp calls automatically", "Voice and video, WhatsApp and Business", prefs.enabled) { prefs.enabled = it },
+            switch("Only incoming calls", null, prefs.incomingOnly) { prefs.incomingOnly = it },
+            body("Microphone source (if the other person is faint, try the next one):"), source,
+            button("Record a 10-second test") {
+                val svc = RecorderService.instance
+                if (svc == null) toast("Turn on Call Recorder in Accessibility first (Setup tab)")
+                else { svc.testTake(); toast("Recording 10 s… speak now") }
+            }))
     }
 
-    override fun onResume() { super.onResume(); refresh() }
+    private fun setup(col: LinearLayout) {
+        col.addView(card(
+            heading("Permissions"),
+            step(micOk(), "Microphone + notifications", "Allow") {
+                val p = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= 33) p += Manifest.permission.POST_NOTIFICATIONS
+                perms.launch(p.toTypedArray())
+            },
+            step(notifAccessOk(), "Call detection (notification access)", "Open") {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            },
+            body("\"Restricted setting\"? App info › ⋮ › Allow restricted settings, then try again."),
+            step(true, "Restricted settings", "App info") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            },
+            step(a11yOk(), "Recorder (Accessibility › Installed apps)", "Open") {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            },
+            step(batteryOk(), "Run in background (never auto sleeping)", "Allow") {
+                if (batteryOk()) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                else startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            },
+            step(shieldOk(), "Spam shield (call screening)", "Turn on") { requestShield() },
+            step(mediaOk(), "Read Samsung call recordings", "Allow") {
+                perms.launch(arrayOf(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+                                     else Manifest.permission.READ_EXTERNAL_STORAGE))
+            }))
 
-    private fun refresh() {
-        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val notif = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
-        val a11y = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-            .contains(ComponentName(this, RecorderService::class.java).flattenToString())
-        fun mark(ok: Boolean) = if (ok) "✅" else "❌"
-        status.text = "${mark(mic)} Microphone\n${mark(notif)} Call detection (notification access)\n" +
-            "${mark(a11y)} Recorder (accessibility)\n${mark(prefs.token.isNotBlank())} Vault upload\n" +
-            "${mark(prefs.enabled)} Auto-record WhatsApp\n\n${Storage.countLocal(this)} recording(s) on this phone"
+        val server = TextInputEditText(this).apply { setText(prefs.server); inputType = InputType.TYPE_TEXT_VARIATION_URI }
+        val token = TextInputEditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        col.addView(card(
+            heading("Vault"),
+            statusLine(prefs.token.isNotBlank(), if (prefs.token.isNotBlank()) "Uploading to ${Uri.parse(prefs.server).host}" else "Not connected"),
+            input("Server", server),
+            input(if (prefs.token.isNotBlank()) "Device token (saved; paste a new one to replace)" else "Device token", token),
+            button("Save", filled = true) {
+                prefs.server = server.text.toString()
+                if (!token.text.isNullOrBlank()) prefs.token = token.text.toString()
+                Workers.uploadNow(this); Workers.syncScreening(this); toast("Saved"); render()
+            }))
+        col.addView(note("Version ${BuildConfig.VERSION_NAME}. Install updates over adb (Play Protect blocks sideloading here)."))
+    }
+
+    // ---------------- actions ----------------
+    private fun requestShield() {
+        val rm = roleManager()
+        if (rm == null || !rm.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) { toast("Call screening isn't available"); return }
+        role.launch(rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
+    }
+
+    private fun openUri(uri: Uri) = runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+    private fun toast(s: String) = android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
+
+    // ---------------- small UI kit ----------------
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun color(id: Int) = ContextCompat.getColor(this, id)
+
+    private fun card(vararg views: View) = MaterialCardView(this).apply {
+        radius = dp(22).toFloat(); cardElevation = 0f; strokeWidth = dp(1); strokeColor = color(R.color.outline)
+        setCardBackgroundColor(color(R.color.surface))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) }
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(16))
+            views.forEach { addView(it) }
+        })
+    }
+
+    private fun stat(value: String, label: String) = MaterialCardView(this).apply {
+        radius = dp(18).toFloat(); cardElevation = 0f; strokeWidth = dp(1); strokeColor = color(R.color.outline)
+        setCardBackgroundColor(color(R.color.surface))
+        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), dp(12)) }
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
+            addView(TextView(this@MainActivity).apply {
+                text = value; textSize = 26f; setTypeface(typeface, Typeface.BOLD); setTextColor(color(R.color.brand))
+            })
+            addView(TextView(this@MainActivity).apply { text = label; textSize = 12f; setTextColor(color(R.color.muted)) })
+        })
+    }
+
+    private fun heading(s: String) = TextView(this).apply {
+        text = s; textSize = 17f; setTypeface(typeface, Typeface.BOLD); setTextColor(color(R.color.on_surface))
+        setPadding(0, 0, 0, dp(6))
+    }
+
+    private fun body(s: String) = TextView(this).apply {
+        text = s; textSize = 14f; setTextColor(color(R.color.muted)); setPadding(0, dp(4), 0, dp(6)); setLineSpacing(0f, 1.15f)
+    }
+
+    private fun note(s: String) = body(s).apply { textSize = 12f; setPadding(dp(6), dp(4), dp(6), dp(4)) }
+
+    private fun statusLine(ok: Boolean, s: String) = TextView(this).apply {
+        text = "●  $s"; textSize = 13f; setTypeface(typeface, Typeface.BOLD)
+        setTextColor(color(if (ok) R.color.ok else R.color.warn)); setPadding(0, 0, 0, dp(4))
+    }
+
+    private fun button(s: String, filled: Boolean = false, f: () -> Unit): MaterialButton {
+        val b = if (filled) MaterialButton(this)
+                else MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+        return b.apply {
+            text = s; isAllCaps = false; setOnClickListener { f() }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) }
+        }
+    }
+
+    private fun switch(t: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6))
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply { text = t; textSize = 15f; setTextColor(color(R.color.on_surface)) })
+            if (sub != null) addView(TextView(this@MainActivity).apply { text = sub; textSize = 12f; setTextColor(color(R.color.muted)) })
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(MaterialSwitch(this@MainActivity).apply { isChecked = checked; setOnCheckedChangeListener { _, v -> onChange(v) } })
+    }
+
+    private fun step(ok: Boolean, t: String, action: String, f: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4))
+        addView(TextView(this@MainActivity).apply {
+            text = if (ok) "✓" else "!"; textSize = 15f; gravity = Gravity.CENTER; setTypeface(typeface, Typeface.BOLD)
+            setTextColor(0xFFFFFFFF.toInt())
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color(if (ok) R.color.ok else R.color.warn)) }
+        }, LinearLayout.LayoutParams(dp(26), dp(26)))
+        addView(TextView(this@MainActivity).apply {
+            text = t; textSize = 14f; setTextColor(color(R.color.on_surface)); setPadding(dp(12), 0, dp(8), 0)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(MaterialButton(this@MainActivity, null, androidx.appcompat.R.attr.borderlessButtonStyle).apply {
+            text = action; isAllCaps = false; setOnClickListener { f() }
+        })
+    }
+
+    private fun input(hint: String, edit: TextInputEditText) = TextInputLayout(this).apply {
+        this.hint = hint
+        addView(edit, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) }
+    }
+
+    private fun screenedRow(e: org.json.JSONObject): View {
+        val action = e.optString("action")
+        val at = runCatching { Instant.parse(e.optString("at")) }.getOrNull()
+        val whenText = at?.let { DateTimeFormatter.ofPattern("d MMM, HH:mm").withZone(ZoneId.systemDefault()).format(it) }.orEmpty()
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(6))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply { text = e.optString("number"); textSize = 15f; setTextColor(color(R.color.on_surface)) })
+                addView(TextView(this@MainActivity).apply {
+                    text = "$whenText · ${e.optString("reason")}" + if (e.optBoolean("sms_sent")) " · SMS sent" else ""
+                    textSize = 12f; setTextColor(color(R.color.muted))
+                })
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(TextView(this@MainActivity).apply {
+                text = if (action == "reject") "Rejected" else "Silenced"; textSize = 12f; setTextColor(0xFFFFFFFF.toInt())
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat(); setColor(color(if (action == "reject") R.color.danger else R.color.warn))
+                }
+            })
+        }
+    }
+
+    private fun ago(ms: Long): String {
+        val m = (System.currentTimeMillis() - ms) / 60_000
+        return when { m < 1 -> "just now"; m < 60 -> "$m min ago"; m < 1440 -> "${m / 60} h ago"; else -> "${m / 1440} d ago" }
+    }
+
+    companion object {
+        const val TAB_HOME = 1
+        const val TAB_ASSIST = 2
+        const val TAB_RECORD = 3
+        const val TAB_SETUP = 4
     }
 }

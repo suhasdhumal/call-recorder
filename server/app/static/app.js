@@ -163,10 +163,14 @@ async function details(x, box, audio) {
     if (i.status === "failed") box.append(again);
     return;
   }
+  const LANG = { en: "English", hi: "Hindi", mr: "Marathi", hinglish: "Hinglish" };
   if (i.summary) box.append(el("p", {}, el("b", { textContent: "Summary: " }), i.summary));
+  if (i.summary_local) box.append(el("p", { lang: i.language === "hinglish" ? "hi-Latn" : i.language },
+    el("b", { textContent: `${LANG[i.language] || i.language}: ` }), i.summary_local));
+  if (i.intent) box.append(badge(`intent: ${i.intent}`, ["spam", "fraud"].includes(i.intent) ? "spam" : ""));
   if (i.actions.length) box.append(el("b", { textContent: "Action items" }), el("ul", {}, ...i.actions.map(a => el("li", { textContent: a }))));
   if (i.spam_reasons.length) box.append(el("p", { className: "hint", textContent: `Spam signals (${Math.round(i.spam_score * 100)}%): ${i.spam_reasons.join(", ")}` }));
-  const tr = el("details", {}, el("summary", { textContent: `Transcript (${i.language || "?"}) · ${i.engine}` }));
+  const tr = el("details", {}, el("summary", { textContent: `Transcript (${LANG[i.language] || i.language || "?"}) · ${i.engine}` }));
   for (const sg of i.segments) {
     const line = el("span", { className: "seg" }, el("b", { textContent: fmt(sg.start) }), sg.text);
     line.onclick = () => { audio.currentTime = sg.start; audio.play(); };          // tap a line to hear it
@@ -209,6 +213,32 @@ async function load() {
   loadFolders();
 }
 
+async function loadAssistant() {
+  const r = await fetch("/api/drive"); if (!r.ok) return;
+  const d = await r.json(), box = $("driveBox"), q = d.queue || {};
+  const btn = (t, f, cls = "") => { const b = el("button", { textContent: t, className: cls }); b.onclick = f; return b; };
+  box.replaceChildren(el("span", {}, "Google Drive ",
+    badge(!d.configured ? "not set up on server" : d.needs_reconnect ? "reconnect needed" : d.connected ? "connected" : "off",
+      d.connected ? "ok" : d.needs_reconnect ? "warn" : "")));
+  if (d.configured && (!d.connected || d.needs_reconnect))
+    box.append(btn(d.needs_reconnect ? "Reconnect Drive" : "Connect Drive", () => location.href = "/drive/connect", "rec"));
+  if (d.connected) {
+    box.append(btn("Copy all again", async () => { await fetch("/api/drive/resync", { method: "POST" }); loadAssistant(); }, "ghost"),
+      btn("Disconnect", async () => { if (confirm("Stop copying calls to Google Drive? Files already there stay.")) {
+        await fetch("/api/drive/disconnect", { method: "POST" }); loadAssistant(); } }, "ghost"));
+  }
+  $("driveNote").textContent = d.configured ? `Transcripts + summaries go to “${d.root} / month / app” in your Drive and stay there ` +
+    `after the 7-day purge. Copied ${q.done || 0}, waiting ${q.pending || 0}${q.failed ? `, failed ${q.failed}` : ""}.` +
+    (q.last_error ? ` Last error: ${q.last_error}` : "") : "Add GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET to deploy/.env to enable Drive.";
+  const s = await fetch("/api/screening/events"); if (!s.ok) return;
+  const ev = await s.json();
+  $("screenSum").textContent = `Screened calls (${ev.length}, last 7 days)`;
+  $("screened").replaceChildren(...ev.map(e => el("li", {},
+    el("div", {}, e.number, badge(e.action, e.action === "reject" ? "spam" : "warn"), e.sms_sent ? badge("SMS sent", "ok") : "",
+      e.contact_label ? badge(e.contact_label) : ""),
+    el("div", { className: "meta", textContent: `${new Date(e.at).toLocaleString()} · ${e.reason}` }))));
+}
+
 let qt; $("q").addEventListener("input", () => { clearTimeout(qt); qt = setTimeout(load, 250); });
 $("folderFilter").addEventListener("change", load);
 $("callApp").addEventListener("change", () => $("folder").placeholder = "Auto: " + autoFolder($("callApp").value, Date.now()));
@@ -219,4 +249,5 @@ navigator.storage?.persist?.();      // ask the browser not to evict local recor
 fetch("/api/config").then(r => r.ok && r.json()).then(c => c && ($("vaultNote").textContent =
   c.retention_days ? `· auto-deleted after ${c.retention_days} days` : "· kept until you delete"));
 $("callApp").dispatchEvent(new Event("change"));
+loadAssistant();
 flush();

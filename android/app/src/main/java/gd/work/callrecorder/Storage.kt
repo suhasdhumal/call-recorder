@@ -22,6 +22,8 @@ data class Recording(
     var uri: String = "",
     var folder: String = "",
     var name: String = "",
+    val callApp: String = "whatsapp",       // whatsapp | phone
+    val source: String = "mic",             // mic (this app) | import (Samsung Phone app's recorder)
 )
 
 /**
@@ -62,10 +64,17 @@ object Storage {
     fun toJson(m: Recording) = JSONObject().apply {
         put("app", m.app); put("contact", m.contact); put("incoming", m.incoming); put("startedAt", m.startedAt)
         put("durationS", m.durationS); put("uri", m.uri); put("folder", m.folder); put("name", m.name)
+        put("callApp", m.callApp); put("source", m.source)
     }
 
     fun fromJson(j: JSONObject) = Recording(j.getString("app"), j.getString("contact"), j.getBoolean("incoming"),
-        j.getLong("startedAt"), j.getDouble("durationS"), j.getString("uri"), j.getString("folder"), j.getString("name"))
+        j.getLong("startedAt"), j.getDouble("durationS"), j.getString("uri"), j.getString("folder"), j.getString("name"),
+        j.optString("callApp", "whatsapp"), j.optString("source", "mic"))
+
+    /** Queue a file this app doesn't own (the Samsung Phone app's recording) for upload; nothing is copied. */
+    fun enqueueExternal(ctx: Context, m: Recording) {
+        File(queueDir(ctx), "${m.startedAt}-${m.uri.hashCode()}.json").writeText(toJson(m).toString())
+    }
 
     /** Deletes this app's recordings older than [days] from the phone, and queue entries pointing at them. */
     fun purgeOlderThan(ctx: Context, days: Int): Int {

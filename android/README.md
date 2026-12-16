@@ -1,4 +1,17 @@
-# Android app (sideloaded): automatic WhatsApp call recording
+# Android app (sideloaded): AI call assistant + call recording
+
+- **Spam shield** (Assistant tab): a `CallScreeningService` holding Android's *Call screening* role. For each
+  incoming call from a number not in your contacts it rings, rings silently or rejects, using: your vault's spam
+  list (including numbers the server AI auto-blocked after a spammy call), TRAI 140-series telemarketers,
+  international numbers, and your choice for other unknown numbers. Optional SMS auto-reply to rejected unknown
+  *mobiles* only (never to spam). Screened calls show on Home and in the vault.
+- **SIM calls**: imports the Samsung Phone app's own recordings (both sides, from the modem) from
+  `Recordings/Call/` and sends them to the vault. Turn on *Phone › ⋮ › Settings › Record calls › Auto record calls*.
+- **WhatsApp calls**: records via the accessibility service, as before.
+- Server side: transcripts in English / Hindi / Marathi / Hinglish, English summary + summary in the call's
+  language, action items, optional Google Drive copy (`docs/GOOGLE-DRIVE.md`).
+- Not possible on Android 17 for any non-system app: speaking into a SIM call. AI voice answering needs operator
+  call forwarding (when busy) to a cloud number; rejected calls are already "busy", so that plugs in later.
 
 Starts recording when a WhatsApp / WhatsApp Business call becomes active (from WhatsApp's own call
 notification) and stops when it ends. Saves to `Recordings/CallRecorder/<App>/<yyyy-MM>/` on the phone, deletes

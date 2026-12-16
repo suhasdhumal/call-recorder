@@ -143,15 +143,20 @@ else
   sed -i '/^COMPOSE_FILE=/d;/^RECORDER_DOMAIN=/d' "$ENV"      # shared: base compose file only, no own Caddy
 fi
 THREADS=$(( CPUS > 1 ? CPUS - 1 : 1 ))
-if [ "$CPUS" -ge 4 ]; then setenv WHISPER_MODEL small; else setenv WHISPER_MODEL base; fi
+# Hindi/Marathi need at least "small"; "medium" is clearly better for Marathi and Hinglish and fits 4 OCPU / 16 GB+.
+if [ "$CPUS" -ge 4 ] && [ "$MEM_GB" -ge 16 ]; then setenv WHISPER_MODEL medium; setenv WORKER_MEM_LIMIT 4g
+elif [ "$CPUS" -ge 4 ]; then setenv WHISPER_MODEL small; else setenv WHISPER_MODEL base; fi
 setenv WHISPER_THREADS "$THREADS"
+setenv WHISPER_LANGUAGES en,hi,mr
 if [ "$MEM_GB" -ge 12 ]; then
   setenv COMPOSE_PROFILES llm; setenv OLLAMA_URL http://ollama:11434
-  if [ "$CPUS" -ge 4 ]; then setenv OLLAMA_MODEL qwen2.5:3b; else setenv OLLAMA_MODEL qwen2.5:1.5b; fi
+  # 7B writes usable Hindi/Marathi summaries; 3B mostly manages English only.
+  if [ "$CPUS" -ge 4 ] && [ "$MEM_GB" -ge 20 ]; then setenv OLLAMA_MODEL qwen2.5:7b; setenv OLLAMA_MEM_LIMIT 8g
+  elif [ "$CPUS" -ge 4 ]; then setenv OLLAMA_MODEL qwen2.5:3b; else setenv OLLAMA_MODEL qwen2.5:1.5b; fi
 else
   setenv OLLAMA_URL ""
 fi
-echo "VM: $CPUS CPU, ${MEM_GB} GB RAM -> $(grep -E '^(WHISPER_MODEL|WHISPER_THREADS|COMPOSE_PROFILES|OLLAMA_MODEL)=' "$ENV" | tr '\n' ' ')"
+echo "VM: $CPUS CPU, ${MEM_GB} GB RAM -> $(grep -E '^(WHISPER_MODEL|WHISPER_THREADS|COMPOSE_PROFILES|OLLAMA_MODEL|WORKER_MEM_LIMIT|OLLAMA_MEM_LIMIT)=' "$ENV" | tr '\n' ' ')"
 
 say "4/7 Build and start (first build of the AI worker takes a few minutes)"
 cd "$DIR/deploy"

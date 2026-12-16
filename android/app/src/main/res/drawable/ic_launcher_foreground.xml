@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shield (screens spam) holding a voice waveform (records + transcribes). Inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M54,29 L75,37 L75,54 C75,67.5 66,76.5 54,81 C42,76.5 33,67.5 33,54 L33,37 Z" />
+    <path android:fillColor="#FF4F46E5"
+        android:pathData="M42.3,51h3.4v6h-3.4z M47.6,46h3.4v16h-3.4z M52.3,41h3.4v26h-3.4z M57,46h3.4v16h-3.4z M62.3,51h3.4v6h-3.4z" />
+    <path android:fillColor="#FF14B8A6"
+        android:pathData="M64,64 m-5,0 a5,5 0,1 1,10 0 a5,5 0,1 1,-10 0" />
+</vector>

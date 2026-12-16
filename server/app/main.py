@@ -7,10 +7,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
+from . import drive
 from .auth import Lockout, token_ok, verify_password
 from .config import settings
 from .store import Store
@@ -83,7 +85,9 @@ async def guard(request: Request, call_next):
     if request.method in UNSAFE and not same_origin(request):
         return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
     path = request.url.path
-    open_paths = ("/login", "/healthz", "/static/", "/manifest.webmanifest", "/sw.js")
+    # /drive/callback: Google's redirect back is cross-site, so the SameSite=Strict cookie is absent; it is
+    # authorised by the one-time server-side state created from a signed-in session instead (see drive.py).
+    open_paths = ("/login", "/healthz", "/static/", "/manifest.webmanifest", "/sw.js", "/drive/callback")
     # The phone app authenticates with a bearer token (no cookie, so CSRF doesn't apply); only the API.
     device = path.startswith("/api/") and token_ok(request.headers.get("authorization", ""),
                                                     settings.device_token_hashes)
@@ -239,3 +243,74 @@ def delete(rid: str):
     store.delete(rid)
     return Response(status_code=204)
 
+
+
+# ---------- AI assistant: call screening rules for the phone, and the log of screened calls ----------
+class ScreenEvent(BaseModel):
+    number: str = Field(max_length=40)
+    action: str = Field(pattern="^(reject|silence|allow)$")
+    reason: str = Field("", max_length=120)
+    sms_sent: bool = False
+    at: str = Field(max_length=40)
+
+
+@app.get("/api/screening/rules")
+def screening_rules():
+    """Downloaded by the phone's CallScreeningService every few hours."""
+    return {"block": store.spam_numbers(), "allow": store.allowed_numbers(), "block_prefixes": ["+91140", "140"]}
+
+
+@app.post("/api/screening/events", status_code=201)
+def screening_events(events: list[ScreenEvent]):
+    if len(events) > 500:
+        raise HTTPException(413, "at most 500 events per upload")
+    return {"saved": store.add_screened([e.model_dump() | {"sms_sent": int(e.sms_sent)} for e in events])}
+
+
+@app.get("/api/screening/events")
+def screened_calls():
+    return store.screened()
+
+
+# ---------- Google Drive ----------
+def _page(title: str, text: str) -> HTMLResponse:
+    from html import escape
+    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta http-equiv=refresh content='3;url=/'>"
+                        f"<title>{escape(title)}</title><link rel=stylesheet href=/static/style.css>"
+                        f"<main><section class=card><h2>{escape(title)}</h2><p>{escape(text)}</p>"
+                        f"<p><a href='/'>Back to Call Recorder</a></p></section></main>")
+
+
+@app.get("/api/drive")
+def drive_status():
+    return drive.status(store, settings.master_key)
+
+
+@app.get("/drive/connect")
+def drive_connect():
+    if not drive.configured():
+        raise HTTPException(503, "set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in deploy/.env first")
+    return RedirectResponse(drive.start_auth(store), status_code=303)
+
+
+@app.get("/drive/callback")
+def drive_callback(state: str = "", code: str = "", error: str = ""):
+    if error or not code:
+        return _page("Google Drive not connected", f"Google said: {error or 'no code'}")
+    try:
+        drive.finish_auth(store, settings.master_key, state[:200], code[:2000])
+    except drive.DriveError as e:
+        log.warning("drive connect failed: %s", e)
+        return _page("Google Drive not connected", str(e)[:300])
+    return _page("Google Drive connected", "Transcripts and summaries will appear in your Drive shortly.")
+
+
+@app.post("/api/drive/disconnect")
+def drive_disconnect():
+    drive.disconnect(store, settings.master_key)
+    return drive.status(store, settings.master_key)
+
+
+@app.post("/api/drive/resync", status_code=202)
+def drive_resync():
+    return {"queued": store.drive_requeue_all()}

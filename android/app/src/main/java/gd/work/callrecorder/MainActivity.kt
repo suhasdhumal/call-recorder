@@ -153,7 +153,7 @@ class MainActivity : AppCompatActivity() {
         val queued = Storage.queueDir(this).listFiles()?.size ?: 0
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(stat("${SimCalls.find(this@MainActivity, System.currentTimeMillis() / 1000 - prefs.keepDays * 86_400L).size + Storage.countLocal(this@MainActivity)}", "calls recorded\n(7 d)"))
+            addView(stat("${Storage.countLocal(this@MainActivity)}", "calls recorded\n(7 d)"))
             addView(stat("${screened.count { it.optString("action") != "allow" }}", "spam calls\nstopped (7 d)"))
             addView(stat("$queued", "waiting to\nupload"))
         })
@@ -166,7 +166,8 @@ class MainActivity : AppCompatActivity() {
             heading("Your calls, understood"),
             body("Each recorded call is transcribed on your own server in English, Hindi, Marathi or Hinglish, then " +
                 "summarised in English with a second summary in the call's language, plus action items. With Google " +
-                "Drive connected, the notes land in Drive › Call Recorder › month › app."),
+                "Drive connected, recordings and notes land in Drive › Call Recorder › Voice Calls / WhatsApp Calls. " +
+                "On this phone: My Files › Documents › Call Recorder, with each transcript (.txt) next to its recording."),
             button("Open my vault", filled = true) { openUri(Uri.parse(prefs.server)) }))
         col.addView(note("Recordings are deleted from this phone and the vault after ${prefs.keepDays} days. Tell people when a " +
             "call is recorded: their voice is their personal data (DPDP Act 2023)."))
@@ -257,7 +258,8 @@ class MainActivity : AppCompatActivity() {
                 "Phone › Settings › Record calls in other apps; when your phone has it, turn that on and leave this " +
                 "off (the recordings are imported like SIM calls). Until then, this records WhatsApp through the " +
                 "microphone: it needs Accessibility access, shows a small red REC pill during the call (Android only " +
-                "shares the mic while it is visible), and hears the other person best on speaker."),
+                "shares the mic while it is visible), and hears the other person best on speaker. On a video call, tap " +
+                "the pill and choose Start to also record the screen: the call is saved as an MP4 with its audio."),
             switch("Record WhatsApp calls with the microphone", "Needs Accessibility + notification access", prefs.enabled) {
                 prefs.enabled = it; render()
             },
@@ -322,7 +324,7 @@ class MainActivity : AppCompatActivity() {
             heading("Google Drive"),
             driveStatus,
             body("Every call's recording, English summary, summary in the call's language and transcript are copied to " +
-                "your Google Drive › Call Recorder › month › app. Drive copies stay after the 7-day cleanup."),
+                "your Google Drive › Call Recorder › Voice Calls / WhatsApp Calls (no date folders). Drive copies stay after the 7-day cleanup."),
             button("Connect Google Drive", filled = true) { openUri(Uri.parse("${prefs.server}/drive/connect")) },
             button("Open Google Drive") { openUri(Uri.parse("https://drive.google.com/drive/my-drive")) }))
         loadDriveStatus(driveStatus)

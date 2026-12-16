@@ -126,6 +126,7 @@ def test_worker_insights_search_spam_and_retention(client, tmp_path):
     good = client.post("/api/recordings", files={"audio": ("b.ogg", b"OggS-ravi", "audio/ogg")},
                        data={"title": "Ravi call", "contact": "Ravi"}).json()["id"]
     assert client.get(f"/api/recordings/{rid}/insights").json()["status"] == "pending"
+    assert client.get(f"/api/recordings/{rid}/note").status_code == 409          # phone keeps polling
 
     seen = []
     def fake(path):
@@ -145,6 +146,9 @@ def test_worker_insights_search_spam_and_retention(client, tmp_path):
     ok = client.get(f"/api/recordings/{good}/insights").json()
     assert ok["language"] == "mr" and ok["spam_score"] == 0
     assert "I will send the Nifty levels tomorrow." in ok["actions"]
+    note = client.get(f"/api/recordings/{good}/note")                          # the .txt saved beside the recording
+    assert note.status_code == 200 and note.headers["content-type"].startswith("text/plain")
+    assert "TRANSCRIPT" in note.text and "मी उद्या रिपोर्ट पाठवतो." in note.text
     assert ok["summary"] and ok["engine"].startswith("whisper:fake+extractive")
 
     # search hits transcripts (English prefix and Marathi), with a snippet
@@ -272,7 +276,7 @@ def test_drive_oauth_and_sync(client, monkeypatch):
     docs = [v for v in g.files.values() if isinstance(v, str) and "TRANSCRIPT" in v]
     assert len(docs) == 1 and "मी उद्या रिपोर्ट पाठवतो." in docs[0] and "Language: Marathi" in docs[0]
     folders = [v for v in g.files.values() if isinstance(v, str) and drive.FOLDER_MIME in v]
-    assert [f.split('"name": "')[1].split('"')[0] for f in folders] == ["Call Recorder", "2026-12", "WhatsApp"]
+    assert [f.split('"name": "')[1].split('"')[0] for f in folders] == ["Call Recorder", "WhatsApp Calls"]
     assert client.get("/api/drive").json()["queue"]["done"] == 1
     assert b"OggS-d" in [v for v in g.files.values() if isinstance(v, bytes)]      # audio, decrypted, in Drive
 
@@ -350,3 +354,18 @@ def test_device_token_cannot_change_google_client(tmp_path, monkeypatch):
                                                     "client_secret": "GOCSPX-abcdefghij"})
     assert r.status_code == 403
     assert c.delete("/api/drive/client", headers=h).status_code == 403
+
+
+def test_video_call_upload_and_fixed_drive_folders(client):
+    from app import drive
+    login(client)
+    r = client.post("/api/recordings", files={"audio": ("v.mp4", b"\x00\x00\x00\x18ftypmp42", "video/mp4")},
+                    data={"title": "WhatsApp video call", "call_app": "whatsapp", "folder": "WhatsApp Calls / Video calls"})
+    assert r.status_code == 201 and r.json()["folder"] == "WhatsApp Calls / Video calls"
+    assert drive.AUDIO_EXT["video/mp4"] == ".mp4"
+    path, name = drive.doc_path({**r.json(), "started_at": "2026-12-16T10:00:00+00:00"})
+    assert path == ["Call Recorder", "WhatsApp Calls", "Video calls"] and name.startswith("2026-12-16 ")
+    # no date folders, even for uploads from older phone builds that still sent "App / yyyy-MM"
+    assert drive.call_folder({"folder": "WhatsApp / 2026-12", "call_app": "whatsapp"}) == ["WhatsApp"]
+    assert drive.call_folder({"folder": "Unsorted", "call_app": "phone"}) == ["Voice Calls"]
+    assert drive.call_folder({"folder": "", "call_app": "whatsapp"}) == ["WhatsApp Calls"]

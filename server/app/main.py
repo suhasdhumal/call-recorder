@@ -21,7 +21,8 @@ log = logging.getLogger("recorder")
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 ALLOWED_MIME = {"audio/webm", "audio/ogg", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/mpeg", "audio/wav",
-                "audio/x-wav", "audio/amr", "audio/3gpp"}
+                "audio/x-wav", "audio/amr", "audio/3gpp",
+                "video/mp4"}                    # WhatsApp video calls (screen + call audio); transcribed from the audio track
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 NEXT_OK = {"/drive/connect"}                    # pages a sign-in may continue to (fixed list: no open redirect)
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -214,6 +215,19 @@ def audio(rid: str):
 def get_insights(rid: str):
     _get(rid)
     return store.insights(rid)
+
+
+@app.get("/api/recordings/{rid}/note")
+def get_note(rid: str):
+    """Plain-text call note (summary + transcript), the same text as the Drive doc. The phone saves it as a .txt
+    next to the recording. 409 while the worker is still on it, 410 if transcription failed (stop asking)."""
+    row = _get(rid)
+    ins = store.insights(rid) or {}
+    if ins.get("status") == "failed":
+        raise HTTPException(410, "transcription failed")
+    if ins.get("status") != "done":
+        raise HTTPException(409, "not transcribed yet")
+    return Response(drive.render(row, ins), media_type="text/plain; charset=utf-8")
 
 
 @app.post("/api/recordings/{rid}/reprocess", status_code=202)

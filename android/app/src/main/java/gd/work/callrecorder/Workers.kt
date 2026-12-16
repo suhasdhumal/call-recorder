@@ -131,17 +131,24 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) 
             val m = runCatching { Storage.fromJson(JSONObject(f.readText())) }.getOrNull() ?: run { f.delete(); null } ?: continue
             val uri = Uri.parse(m.uri)
             if (!Storage.exists(applicationContext, uri)) { f.delete(); continue }
+            // A long video call can be bigger than the vault accepts: then send its audio-only copy (the transcript
+            // only needs the audio; the MP4 itself stays on the phone).
+            val fb = m.fallback.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.exists() }
+            val useFallback = fb != null && Storage.size(applicationContext, uri) > MAX_UPLOAD_BYTES
+            val mime = if (useFallback) "audio/mp4" else m.mime
+            val fileName = if (useFallback) m.name.substringBeforeLast('.') + ".m4a" else m.name
             val audio = object : RequestBody() {
-                override fun contentType() = "audio/mp4".toMediaType()
+                override fun contentType() = mime.toMediaType()
                 override fun writeTo(sink: BufferedSink) {
-                    applicationContext.contentResolver.openInputStream(uri)!!.source().use { sink.writeAll(it) }
+                    (if (useFallback) fb!!.inputStream() else applicationContext.contentResolver.openInputStream(uri)!!)
+                        .source().use { sink.writeAll(it) }
                 }
             }
             val title = if (m.source == "import") "Phone call" + (if (m.contact.isNotBlank()) " · ${m.contact}" else "")
-                else (if (m.incoming) "Incoming " else "Outgoing ") + m.app + " call" +
+                else (if (m.incoming) "Incoming " else "Outgoing ") + m.app + (if (m.dir == Layout.WA_VIDEO) " video" else "") + " call" +
                     if (m.contact.isNotBlank()) " · ${m.contact}" else ""
             val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-                .addFormDataPart("audio", m.name, audio)
+                .addFormDataPart("audio", fileName, audio)
                 .addFormDataPart("title", title)
                 .addFormDataPart("contact", m.contact)
                 .addFormDataPart("source", m.source)
@@ -156,7 +163,11 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) 
             try {
                 http.newCall(req).execute().use { r ->
                     when {
-                        r.isSuccessful -> f.delete()
+                        r.isSuccessful -> {
+                            val id = runCatching { JSONObject(r.body!!.string()).getString("id") }.getOrDefault("")
+                            Notes.expect(applicationContext, id, m)            // transcript .txt beside the recording
+                            f.delete(); fb?.delete()
+                        }
                         r.code == 401 -> { Notifier.warn(applicationContext, "Vault upload refused", "Check the token in Call Recorder."); return Result.failure() }
                         r.code in 400..499 -> f.delete()                       // never acceptable: don't retry forever
                         else -> retry = true
@@ -166,6 +177,11 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) 
                 retry = true
             }
         }
+        if (Notes.pending(applicationContext).isNotEmpty()) Notes.fetchSoon(applicationContext)
         return if (retry) Result.retry() else Result.success()
+    }
+
+    companion object {
+        const val MAX_UPLOAD_BYTES = 190L * 1024 * 1024     // vault MAX_UPLOAD_MB=200, Caddy 210 MB
     }
 }

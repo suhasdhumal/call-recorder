@@ -11,6 +11,7 @@ object Notifier {
     const val CH_REC = "recording"          // the one ongoing notice Android requires while the mic records
     const val CH_WARN = "quiet"             // everything else: silent, no heads-up, no badge
     const val ID_REC = 1
+    const val ID_VIDEO = 4
 
     fun channels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)

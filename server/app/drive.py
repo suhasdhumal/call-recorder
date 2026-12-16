@@ -1,9 +1,11 @@
 """Google Drive copy of each call's transcript and summary (owner's own Drive, OAuth on the server).
 
 Scope is `drive.file`: the app sees only files and folders it created itself, nothing else in the Drive.
-Layout:  <DRIVE_ROOT>/<yyyy-MM>/<App>/<yyyy-MM-dd HH-mm App · Contact>        (Google Doc: summary + transcript)
-         <DRIVE_ROOT>/<yyyy-MM>/<App>/<yyyy-MM-dd HH-mm App · Contact>.m4a    (the call audio, DRIVE_UPLOAD_AUDIO=1)
-         DRIVE_LAYOUT=app_month swaps the two levels.
+Layout (fixed folders, no date levels; the recording and its transcript sit side by side):
+         <DRIVE_ROOT>/Voice Calls/<yyyy-MM-dd HH-mm App · Contact>                  (Google Doc: summary + transcript)
+         <DRIVE_ROOT>/Voice Calls/<yyyy-MM-dd HH-mm App · Contact>.m4a              (the call audio, DRIVE_UPLOAD_AUDIO=1)
+         <DRIVE_ROOT>/WhatsApp Calls/Voice calls/...   <DRIVE_ROOT>/WhatsApp Calls/Video calls/... (.mp4 for video)
+         The folder comes from the recording's vault folder ("WhatsApp Calls / Video calls" -> two levels).
 The Drive copy is NOT deleted by the 7-day retention: that applies to the VM and the phone only.
 
 The Google OAuth client (ID + secret) comes from deploy/.env, or is pasted once on the web page by the signed-in
@@ -45,7 +47,7 @@ TOKEN_KEY, TOKEN_AAD = "drive.token", "drive-token"
 CLIENT_KEY, CLIENT_AAD = "drive.client", "drive-client"
 AUDIO_EXT = {"audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".aac", "audio/webm": ".webm",
              "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
-             "audio/amr": ".amr", "audio/3gpp": ".3gp"}
+             "audio/amr": ".amr", "audio/3gpp": ".3gp", "video/mp4": ".mp4"}
 APP_NAMES = {"whatsapp": "WhatsApp", "phone": "Phone", "meet": "Meet", "other": "Other", "": "Other"}
 LANG_NAMES = {"en": "English", "hi": "Hindi", "mr": "Marathi", "hinglish": "Hinglish"}
 
@@ -69,7 +71,6 @@ def config(store: Store | None = None, master_key: bytes = b"") -> dict:
             "client_from_env": bool(os.environ.get("GOOGLE_CLIENT_ID")),
             "public_url": os.environ.get("PUBLIC_URL", "https://callrecorder.work.gd").rstrip("/"),
             "root": os.environ.get("DRIVE_ROOT_FOLDER", "Call Recorder"),
-            "layout": os.environ.get("DRIVE_LAYOUT", "month_app"),
             "audio": os.environ.get("DRIVE_UPLOAD_AUDIO", "1") == "1"}
 
 
@@ -268,15 +269,25 @@ class Drive:
         return self.http("PUT", loc, data=data, headers={"Content-Type": mime}, timeout=600)["id"]
 
 
+DATE_PART = re.compile(r"^\d{4}(-\d{2}){0,2}$")
+DEFAULT_FOLDER = {"phone": "Voice Calls", "whatsapp": "WhatsApp Calls"}
+
+
+def call_folder(row: dict) -> list[str]:
+    """Folder levels for a call: its vault folder minus any date level (older phone builds sent "App / yyyy-MM")."""
+    parts = [p.strip() for p in (row.get("folder") or "").split("/") if p.strip() and not DATE_PART.match(p.strip())]
+    if not parts or parts == ["Unsorted"]:
+        parts = [DEFAULT_FOLDER.get(row.get("call_app", ""), "Other Calls")]
+    return parts
+
+
 def doc_path(row: dict) -> tuple[list[str], str]:
     c = config()
     started = _parse_time(row.get("started_at", ""))
-    month = started.strftime("%Y-%m")
     app = APP_NAMES.get(row.get("call_app", ""), row.get("call_app", "").title() or "Other")
-    levels = [app, month] if c["layout"] == "app_month" else [month, app]
     who = (row.get("contact") or "Unknown").replace("/", "-")[:60]
     name = f"{started.strftime('%Y-%m-%d %H-%M')} {app} · {who}"
-    return [c["root"], *levels], name
+    return [c["root"], *call_folder(row)], name
 
 
 def _parse_time(s: str) -> datetime:

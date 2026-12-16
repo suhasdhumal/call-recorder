@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# One-time install of Call Recorder on the trader's OCI VM (Ubuntu, Docker already there). Safe to re-run.
+# Install Call Recorder on its own OCI VM (fresh Ubuntu 24.04, arm64 A1). Safe to re-run.
 #
-#   curl -fsSL <raw link from the chat> -o install.sh   # or copy it over
-#   bash install.sh
+#   scp install.sh ubuntu@<VM IP>:~ && ssh ubuntu@<VM IP> bash install.sh
 #
-# It: makes a read-only deploy key -> clones to /opt/call-recorder -> writes deploy/.env with fresh secrets
-# (asks for your web password) -> builds and starts recorder + worker + ollama -> pulls the summary model ->
-# installs the 2-minute auto-deploy timer -> checks https://callrecorder.work.gd.
+# Standalone (default): installs Docker, opens 80/443 in the host firewall, adds swap and unattended security
+# updates, then runs its own Caddy (Let's Encrypt) in front of the app.
+# MODE=shared bash install.sh  : old layout, behind another stack's Caddy on the `edge` network.
+#
+# Then: read-only deploy key -> clone /opt/call-recorder -> deploy/.env with fresh secrets (asks for your web
+# password) -> build + start -> AI sized to the VM -> 2-minute auto-deploy timer -> HTTPS check.
 set -Eeuo pipefail
+MODE="${MODE:-standalone}"
 
 REPO_URL="git@github.com:suhasdhumal/call-recorder.git"
 DIR=/opt/call-recorder
@@ -16,17 +19,47 @@ KEY="$HOME/.ssh/call_recorder_deploy"
 say() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
-command -v docker >/dev/null || die "docker not found (this is meant for the trader VM)"
-docker compose version >/dev/null || die "docker compose plugin missing"
 [ "$(id -u)" != 0 ] || die "run as the normal user (ubuntu), not root; it uses sudo where needed"
 
-say "1/7 Shared network with the trader's Caddy"
-docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
-if docker network inspect edge -f '{{range .Containers}}{{.Name}} {{end}}' | grep -q caddy; then
-  echo "trader Caddy is on 'edge' ✔"
-else
-  echo "trader Caddy is not on 'edge' yet: run 'sudo systemctl start journal-autodeploy.service' after this (PR #64)."
+if [ "$MODE" = standalone ]; then
+  say "0/7 Prepare the VM: updates, Docker, firewall 80/443, swap"
+  if ! command -v docker >/dev/null; then
+    sudo apt-get update -q
+    sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -q
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q ca-certificates curl git iptables-persistent unattended-upgrades
+    sudo install -m 0755 -d /etc/apt/keyrings
+    sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+      | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+    sudo apt-get update -q
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    sudo usermod -aG docker "$(id -un)"
+    sudo dpkg-reconfigure -f noninteractive unattended-upgrades
+  fi
+  # Oracle's Ubuntu image REJECTs everything but SSH in iptables, on top of the VCN security list.
+  for rule in "-p tcp --dport 80" "-p tcp --dport 443" "-p udp --dport 443"; do
+    # shellcheck disable=SC2086
+    if ! sudo iptables -C INPUT $rule -m state --state NEW -j ACCEPT 2>/dev/null; then
+      pos=$(sudo iptables -L INPUT --line-numbers | awk '/REJECT/ {print $1; exit}')
+      # shellcheck disable=SC2086
+      sudo iptables -I INPUT "${pos:-1}" $rule -m state --state NEW -j ACCEPT
+    fi
+  done
+  sudo netfilter-persistent save >/dev/null 2>&1 || true
+  echo "firewall: 80/443 open ✔"
+  if ! swapon --show | grep -q /swapfile; then        # headroom for Whisper / image builds on small shapes
+    sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
+    grep -q /swapfile /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+  fi
+  # Newly added to the docker group: continue this script with that group active.
+  if ! docker info >/dev/null 2>&1; then exec sg docker -c "MODE=$MODE bash '$(readlink -f "$0")'"; fi
 fi
+command -v docker >/dev/null || die "docker not found"
+docker compose version >/dev/null || die "docker compose plugin missing"
+
+say "1/7 Network"
+docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
+echo "network 'edge' ✔ (mode: $MODE)"
 
 say "2/7 Read-only deploy key and clone"
 if [ ! -d "$DIR/.git" ]; then
@@ -81,8 +114,12 @@ else
 fi
 
 say "3b/7 Size the AI to this VM"
-CPUS=$(nproc); MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1048576}' /proc/meminfo)
+CPUS=$(nproc); MEM_GB=$(awk '/MemTotal/ {printf "%d", ($2+524288)/1048576}' /proc/meminfo)
 setenv() { grep -q "^$1=" "$ENV" || echo "$1=$2" >> "$ENV"; }    # never overwrites a value you changed
+if [ "$MODE" = standalone ]; then
+  setenv COMPOSE_FILE docker-compose.yml:docker-compose.standalone.yml
+  setenv RECORDER_DOMAIN "$DOMAIN"
+fi
 THREADS=$(( CPUS > 1 ? CPUS - 1 : 1 ))
 if [ "$CPUS" -ge 4 ]; then setenv WHISPER_MODEL small; else setenv WHISPER_MODEL base; fi
 setenv WHISPER_THREADS "$THREADS"
@@ -129,7 +166,9 @@ say "Check: https://$DOMAIN"
 if curl -fsS --max-time 15 -o /dev/null "https://$DOMAIN/login"; then
   echo "✔ https://$DOMAIN is live. Sign in with the password you chose."
 else
-  echo "Not reachable over HTTPS yet. Usually Caddy is still getting the certificate (1-2 min) or the trader"
-  echo "Caddy hasn't picked up PR #64: sudo systemctl start journal-autodeploy.service; then retry:"
-  echo "  curl -I https://$DOMAIN/login"
+  echo "Not reachable over HTTPS yet. Check, in order:"
+  echo "  1. DNS: dig +short $DOMAIN  must print this VM's public IP (OCI console › Instance › Public IP)"
+  echo "  2. OCI security list allows TCP 80 and 443 from 0.0.0.0/0 (see docs/NEW-VM.md)"
+  echo "  3. Caddy log: docker compose logs --tail 30 caddy   (certificate takes 1-2 min after DNS is right)"
+  echo "  then: curl -I https://$DOMAIN/login"
 fi

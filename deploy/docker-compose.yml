@@ -27,7 +27,8 @@ services:
     mem_limit: 768m
     logging: *logging
 
-  # Transcribes, summarises and spam-scores new recordings. CPU only. No hard CPU limit (works on a 1-OCPU VM);
+  # Transcribes, summarises and spam-scores new recordings, then copies the notes to Google Drive (only outbound
+  # call: googleapis.com, and only once Drive is connected). CPU only. No hard CPU limit (works on a 1-OCPU VM);
   # cpu_shares 256 vs the default 1024 means the trader app always wins when both want the CPU.
   worker:
     build: {context: ../server, dockerfile: Dockerfile.worker}
@@ -47,7 +48,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
     cpu_shares: 256
-    mem_limit: 2g
+    mem_limit: ${WORKER_MEM_LIMIT:-2g}       # whisper medium needs ~4g
     logging: *logging
 
   # Local LLM for summaries and action items (no paid API, nothing leaves the VM). OPTIONAL, profile "llm": only
@@ -67,7 +68,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     cpu_shares: 256
-    mem_limit: 5g
+    mem_limit: ${OLLAMA_MEM_LIMIT:-5g}       # qwen2.5:7b needs ~8g
     logging: *logging
 
 networks:

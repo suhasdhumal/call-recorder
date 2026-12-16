@@ -1,4 +1,4 @@
-:root{--bg:#0f172a;--card:#1e293b;--fg:#e2e8f0;--mut:#94a3b8;--acc:#ef4444;--ok:#22c55e}
+:root{--bg:#0b1026;--card:#151b3b;--fg:#e8ebff;--mut:#9aa3c7;--acc:#5b5bf7;--ok:#14b8a6}
 *{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
 header{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;padding-top:max(8px,env(safe-area-inset-top))}
 h1{font-size:18px;margin:0}h2{font-size:16px;margin:0 0 6px}
@@ -21,3 +21,7 @@ select{width:auto}.row select{flex:0 0 auto}.left{color:#fbbf24}
 details{margin-top:4px}summary{cursor:pointer;color:var(--mut)}.ins p{margin:4px 0}.ins ul{list-style:disc;padding-left:18px}
 .seg{cursor:pointer;display:block;padding:1px 0}.seg:hover{color:#fff}.seg b{color:var(--mut);font-weight:400;margin-right:6px}
 .snip{color:#fde68a;font-size:13px}
+.logo{width:26px;height:26px;border-radius:7px;vertical-align:-6px;margin-right:4px}
+.row.wrap{flex-wrap:wrap}.card{border:1px solid #232b55}button.rec{background:linear-gradient(135deg,#5b5bf7,#14b8a6)}
+.badge.ok{background:#0f4c47}
+@media(min-width:820px){#assistant{grid-column:1}}

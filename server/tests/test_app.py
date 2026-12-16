@@ -173,12 +173,115 @@ def test_worker_insights_search_spam_and_retention(client, tmp_path):
 def test_llm_summary_used_when_configured(monkeypatch):
     from app import insights
     monkeypatch.setenv("OLLAMA_URL", "http://ollama:11434")
-    monkeypatch.setattr(insights, "llm_summary", lambda t, u, m: ("Ravi will send levels.", ["Send Nifty levels"]))
-    assert insights.summarize("some text") == ("Ravi will send levels.", ["Send Nifty levels"], "ollama:qwen2.5:3b")
+    got = {"summary": "Ravi will send levels.", "summary_local": "रवी लेव्हल्स पाठवेल.", "actions": ["Send Nifty levels"],
+           "intent": "business"}
+    monkeypatch.setattr(insights, "llm_summary", lambda t, u, m, lang: got)
+    out = insights.summarize("some text", "mr")
+    assert out["summary_local"] == "रवी लेव्हल्स पाठवेल." and out["engine"] == "ollama:qwen2.5:3b"
     def boom(*a):
         raise TimeoutError("slow")
     monkeypatch.setattr(insights, "llm_summary", boom)
-    assert insights.summarize("I will call back tomorrow.")[2] == "extractive"
+    assert insights.summarize("I will call back tomorrow.")["engine"] == "extractive"
+
+
+def test_language_choice_en_hi_mr_hinglish():
+    from app.insights import label_language, pick_language
+    assert pick_language({"en": 0.9, "hi": 0.05}) == "en"
+    assert pick_language({"ur": 0.6, "hi": 0.3, "en": 0.05}) == "hi"          # Urdu drift folded into Hindi
+    assert pick_language({"ne": 0.5, "mr": 0.4, "hi": 0.1}) == "mr"
+    assert pick_language({"en": 0.45, "hi": 0.4, "mr": 0.05}) == "hinglish"
+    assert label_language("hi", "Haan main kal payment kar dunga, मीटिंग fix है") == "hinglish"
+    assert label_language("en", "haan bhai kya scene hai, kal milte hain theek hai") == "hinglish"
+    assert label_language("en", "Please send the report by Monday.") == "en"
+    assert label_language("mr", "मी उद्या येतो") == "mr"
+
+
+def test_screening_rules_and_events(client):
+    login(client)
+    client.post("/api/contacts", data={"display": "+91 140 1234567", "label": "", "spam": "true"})
+    client.post("/api/contacts", data={"display": "Ravi", "label": "Broker", "spam": "false"})
+    rules = client.get("/api/screening/rules").json()
+    assert rules["block"] == ["+91 140 1234567"] and rules["allow"] == ["Ravi"] and "+91140" in rules["block_prefixes"]
+    ev = [{"number": "+911401234567", "action": "reject", "reason": "140-series", "sms_sent": True,
+           "at": "2026-12-16T10:00:00Z"}]
+    assert client.post("/api/screening/events", json=ev).json() == {"saved": 1}
+    assert client.post("/api/screening/events", json=[{**ev[0], "action": "pickup"}]).status_code == 422
+    assert client.get("/api/screening/events").json()[0]["sms_sent"] == 1
+
+
+def test_auto_block_and_multilingual_worker(client, monkeypatch):
+    from app import main, worker
+    login(client)
+    rid = client.post("/api/recordings", files={"audio": ("a.ogg", b"OggS-x", "audio/ogg")},
+                      data={"title": "Call", "contact": "+91 99999 11111", "duration_s": "15"}).json()["id"]
+    fake = lambda p: ("hi", [{"start": 0, "end": 3, "text": "Sir aapka KYC pending hai, OTP batao warna account blocked."}])
+    worker.run(once=True, transcribe=fake)
+    ins = client.get(f"/api/recordings/{rid}/insights").json()
+    assert ins["language"] == "hinglish" and ins["spam_score"] >= 0.8
+    assert "+91 99999 11111" in client.get("/api/screening/rules").json()["block"]     # rejected next time
+    assert main.store.contact("+91 99999 11111")["label"] == "Auto-blocked"
+
+
+class FakeGoogle:
+    """Just enough of Google's token + Drive endpoints to exercise the sync path."""
+    def __init__(self):
+        self.calls, self.files, self.n = [], {}, 0
+
+    def __call__(self, method, url, data=None, headers=None, timeout=60):
+        self.calls.append((method, url))
+        if "oauth2.googleapis.com/token" in url:
+            if b"refresh_token=dead" in (data or b""):
+                from app.drive import NeedsReconnect
+                raise NeedsReconnect("invalid_grant")
+            return {"access_token": "at", "expires_in": 3600, "refresh_token": "rt-1"}
+        if method == "GET":
+            return {"files": []}
+        self.n += 1
+        fid = url.rsplit("/files/", 1)[-1].split("?")[0] if method == "PATCH" else f"f{self.n}"
+        self.files[fid] = (data or b"").decode("utf-8", "replace")
+        return {"id": fid}
+
+
+def test_drive_oauth_and_sync(client, monkeypatch):
+    from app import drive, main, worker
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid"); monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "cs")
+    g = FakeGoogle()
+    monkeypatch.setattr(drive, "_http", g)
+    login(client)
+    assert client.get("/api/drive").json()["connected"] is False
+    loc = client.get("/drive/connect", follow_redirects=False).headers["location"]
+    assert loc.startswith(drive.AUTH_URL) and "drive.file" in loc and "code_challenge" in loc
+    state = dict(x.split("=", 1) for x in loc.split("?", 1)[1].split("&"))["state"]
+    anon = TestClient(main.app)                                      # Google's redirect carries no cookie
+    assert "not connected" in anon.get("/drive/callback?state=forged&code=c").text
+    assert "Drive connected" in anon.get(f"/drive/callback?state={state}&code=c").text
+    assert "already used" in anon.get(f"/drive/callback?state={state}&code=c").text   # one-time state
+    assert b"rt-1" not in main.store.kv_get(drive.TOKEN_KEY)                          # encrypted at rest
+    assert client.get("/api/drive").json()["connected"] is True
+
+    rid = client.post("/api/recordings", files={"audio": ("a.ogg", b"OggS-d", "audio/ogg")},
+                      data={"title": "Broker call", "contact": "Ravi", "call_app": "whatsapp",
+                            "started_at": "2026-12-16T10:00:00+00:00"}).json()["id"]
+    worker.run(once=True, transcribe=lambda p: ("mr", [{"start": 0, "end": 2, "text": "मी उद्या रिपोर्ट पाठवतो."}]))
+    docs = [v for v in g.files.values() if "TRANSCRIPT" in v]
+    assert len(docs) == 1 and "मी उद्या रिपोर्ट पाठवतो." in docs[0] and "Language: Marathi" in docs[0]
+    folders = [v for v in g.files.values() if drive.FOLDER_MIME in v]
+    assert [f.split('"name": "')[1].split('"')[0] for f in folders] == ["Call Recorder", "2026-12", "WhatsApp"]
+    assert client.get("/api/drive").json()["queue"]["done"] == 1
+
+    # re-sync updates the same Doc instead of making a second one; the Drive copy survives the 7-day purge
+    assert client.post("/api/drive/resync").status_code == 202
+    client.post(f"/api/recordings/{rid}/reprocess")
+    worker.run(once=True, transcribe=lambda p: ("mr", [{"start": 0, "end": 2, "text": "मी उद्या येतो."}]))
+    assert len([v for v in g.files.values() if "TRANSCRIPT" in v]) == 1 and any(m == "PATCH" for m, _ in g.calls)
+
+    # revoked / 7-day testing token: marked for reconnect, queue kept, no crash
+    main.store.kv_put(drive.TOKEN_KEY, __import__("app.crypto", fromlist=["x"]).encrypt(
+        main.store.key, drive.TOKEN_AAD, b'{"refresh_token": "dead"}'))
+    client.post(f"/api/recordings/{rid}/reprocess")
+    worker.run(once=True, transcribe=lambda p: ("en", [{"start": 0, "end": 1, "text": "hello"}]))
+    st = client.get("/api/drive").json()
+    assert st["needs_reconnect"] is True and st["queue"].get("pending") == 1
 
 
 @pytest.mark.parametrize("headers,ok", [

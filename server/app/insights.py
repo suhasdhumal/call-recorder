@@ -35,14 +35,22 @@ ACTION_RE = re.compile(
     re.IGNORECASE)
 
 
+def looks_like_number(contact: str) -> bool:
+    return bool(re.fullmatch(r"[+\d][\d\s\-()]{6,}", (contact or "").strip()))
+
+
 def spam_signals(transcript: str, duration_s: float, contact: str, prior_calls: int, marked_spam: bool) -> tuple[float, list[str]]:
     reasons = [name for name, rx in SPAM_RE.items() if rx.search(transcript or "")]
     score = min(1.0, 0.3 * len(reasons))
-    looks_like_number = bool(re.fullmatch(r"[+\d][\d\s\-()]{6,}", (contact or "").strip()))
-    if looks_like_number and prior_calls <= 1:
+    is_number = looks_like_number(contact)
+    digits = re.sub(r"\D", "", contact or "")
+    if is_number and (digits.startswith("140") or digits.startswith("91140")):
+        score += 0.4
+        reasons.append("140-series number (TRAI telemarketing range)")
+    if is_number and prior_calls <= 1:
         score += 0.15
         reasons.append("unknown number (not a saved contact)")
-    if 0 < duration_s < 20 and looks_like_number:
+    if 0 < duration_s < 20 and is_number:
         score += 0.1
         reasons.append("very short call")
     if marked_spam:
@@ -80,17 +88,28 @@ def extractive_summary(text: str, max_sentences: int = 3) -> str:
     return " ".join(sents[i] for i in keep)
 
 
-PROMPT = """You summarise a recorded phone call for its owner. The transcript may mix English, Hindi and Marathi.
-Reply with JSON only: {{"summary": "<2-3 sentences in English>", "action_items": ["<short to-do>", ...]}}.
+LANG_NAMES = {"en": "English", "hi": "Hindi", "mr": "Marathi", "hinglish": "Hinglish"}
+
+PROMPT = """You summarise a recorded phone call for its owner, who reads English first. The transcript may mix
+English, Hindi and Marathi (Hinglish is Hindi and English mixed, often in Roman script). Detected language: {language}.
+Reply with JSON only:
+{{"summary": "<2-3 sentences in English>",
+  "summary_local": "<the same 2-3 sentences in {local}, or empty string if the call was in English>",
+  "action_items": ["<short to-do in English>", ...],
+  "caller_intent": "<one of: personal, business, sales, spam, fraud, delivery, bank, other>"}}
+For Hindi or Marathi write summary_local in Devanagari; for Hinglish write it in Roman script.
 Only list things someone agreed or was asked to do. No other text.
 
 Transcript:
 {transcript}"""
 
 
-def llm_summary(transcript: str, url: str, model: str, timeout: int = 300) -> tuple[str, list[str]] | None:
-    body = json.dumps({"model": model, "prompt": PROMPT.format(transcript=transcript[:12000]), "stream": False,
-                       "format": "json", "options": {"temperature": 0.2, "num_ctx": 8192}}).encode()
+def llm_summary(transcript: str, url: str, model: str, language: str = "en", timeout: int = 600) -> dict | None:
+    local = LANG_NAMES.get(language, "English")
+    body = json.dumps({"model": model, "prompt": PROMPT.format(transcript=transcript[:12000], language=local,
+                                                               local=local),
+                       "stream": False, "format": "json",
+                       "options": {"temperature": 0.2, "num_ctx": 8192}}).encode()
     req = urllib.request.Request(url.rstrip("/") + "/api/generate", data=body,
                                  headers={"Content-Type": "application/json"})
     if not req.full_url.startswith(("http://", "https://")):
@@ -99,20 +118,67 @@ def llm_summary(transcript: str, url: str, model: str, timeout: int = 300) -> tu
     with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310
         out = json.loads(json.loads(r.read())["response"])
     summary = str(out.get("summary", "")).strip()
-    items = [str(x).strip() for x in out.get("action_items", []) if str(x).strip()][:10]
-    return (summary, items) if summary else None
+    if not summary:
+        return None
+    return {"summary": summary,
+            "summary_local": "" if language == "en" else str(out.get("summary_local", "")).strip(),
+            "actions": [str(x).strip() for x in out.get("action_items", []) if str(x).strip()][:10],
+            "intent": str(out.get("caller_intent", "")).strip().lower()[:20]}
 
 
-def summarize(transcript: str) -> tuple[str, list[str], str]:
-    """Returns (summary, action_items, engine)."""
+def summarize(transcript: str, language: str = "en") -> dict:
+    """Returns {summary (English), summary_local (call language, '' for English), actions, intent, engine}."""
+    empty = {"summary": "", "summary_local": "", "actions": [], "intent": "", "engine": "none"}
     if not (transcript or "").strip():
-        return "", [], "none"
+        return empty
     url, model = os.environ.get("OLLAMA_URL", ""), os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
     if url:
         try:
-            got = llm_summary(transcript, url, model)
+            got = llm_summary(transcript, url, model, language)
             if got:
-                return got[0], got[1], f"ollama:{model}"
+                return {**got, "engine": f"ollama:{model}"}
         except Exception as e:  # model down or slow: never lose the transcript over it
             log.warning("LLM summary failed, using offline summary: %s", e)
-    return extractive_summary(transcript), action_items(transcript), "extractive"
+    # Offline: the extract is in the call's own words, so it doubles as the local-language summary.
+    ext = extractive_summary(transcript)
+    return {"summary": ext, "summary_local": "", "actions": action_items(transcript), "intent": "",
+            "engine": "extractive"}
+
+
+# ---------- language: English primary, Hindi, Marathi, Hinglish ----------
+DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+LATIN = re.compile(r"[A-Za-z]")
+# Common Roman-script Hindi words: their presence in "English" text means Hinglish.
+HINGLISH_WORDS = re.compile(r"\b(haan|nahi|nahin|kya|kyun|hai|hain|tha|thi|mein|main|aap|tum|kal|abhi|accha|acha|theek|"
+                            r"thik|bhai|yaar|matlab|karo|karna|karunga|karenge|bolo|batao|paisa|paise|wala|wali|ji)\b",
+                            re.IGNORECASE)
+
+
+def pick_language(probs: dict[str, float], allowed: tuple[str, ...] = ("en", "hi", "mr")) -> str:
+    """Whisper's language probabilities -> one of allowed, or 'hinglish' when English and Hindi are both strong.
+
+    Restricting to the languages actually spoken stops Whisper drifting to Urdu/Nepali/Bengali on Indian accents.
+    """
+    p = {k: probs.get(k, 0.0) for k in allowed}
+    total = sum(p.values())
+    if total <= 0:
+        return allowed[0]
+    p = {k: v / total for k, v in p.items()}
+    if "en" in p and "hi" in p and p["en"] >= 0.2 and p["hi"] >= 0.2:
+        return "hinglish"
+    return max(p, key=p.get)
+
+
+def label_language(language: str, transcript: str) -> str:
+    """Refine after transcription: mixed scripts or Roman Hindi words make a call Hinglish."""
+    if language not in ("en", "hi"):
+        return language
+    dev, lat = len(DEVANAGARI.findall(transcript or "")), len(LATIN.findall(transcript or ""))
+    if dev + lat == 0:
+        return language
+    share = dev / (dev + lat)
+    if 0.15 <= share <= 0.85 or (language == "hi" and share < 0.15):   # mixed, or Hindi in Roman script
+        return "hinglish"
+    if language == "en" and len(HINGLISH_WORDS.findall(transcript)) >= 3:
+        return "hinglish"
+    return language

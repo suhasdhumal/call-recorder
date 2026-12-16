@@ -24,7 +24,7 @@ object Notifier {
     fun recording(ctx: Context, text: String): Notification {
         channels(ctx)
         return Notification.Builder(ctx, CH_REC)
-            .setSmallIcon(android.R.drawable.presence_audio_online)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle("● Recording call")
             .setContentText(text)
             .setOngoing(true)
@@ -36,8 +36,17 @@ object Notifier {
     fun warn(ctx: Context, title: String, text: String) {
         channels(ctx)
         ctx.getSystemService(NotificationManager::class.java).notify(
-            2, Notification.Builder(ctx, CH_WARN).setSmallIcon(android.R.drawable.stat_notify_error)
+            2, Notification.Builder(ctx, CH_WARN).setSmallIcon(R.drawable.ic_stat_shield)
                 .setContentTitle(title).setContentText(text).setContentIntent(open(ctx)).setAutoCancel(true).build())
+    }
+
+    fun purgeOffer(ctx: Context, count: Int, days: Int) {
+        channels(ctx)
+        val pi = PendingIntent.getActivity(ctx, 3, Intent(ctx, PurgeActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        ctx.getSystemService(NotificationManager::class.java).notify(3, Notification.Builder(ctx, CH_WARN)
+            .setSmallIcon(R.drawable.ic_stat_shield).setContentTitle("$count phone-call recording(s) over $days days old")
+            .setContentText("Tap to delete them from this phone (your 7-day rule). Vault/Drive copies are unaffected.")
+            .setContentIntent(pi).setAutoCancel(true).build())
     }
 
     fun cancelRecording(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(ID_REC)

@@ -6,18 +6,23 @@ import android.content.Context
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    private fun str(k: String, d: String) = sp.getString(k, d) ?: d
+    private fun put(k: String, v: String) = sp.edit().putString(k, v).apply()
+    private fun bool(k: String, d: Boolean) = sp.getBoolean(k, d)
+    private fun put(k: String, v: Boolean) = sp.edit().putBoolean(k, v).apply()
+
     var server: String
-        get() = sp.getString("server", BuildConfig.DEFAULT_SERVER)!!.trimEnd('/')
-        set(v) = sp.edit().putString("server", v.trim().trimEnd('/')).apply()
+        get() = str("server", BuildConfig.DEFAULT_SERVER).trimEnd('/')
+        set(v) = put("server", v.trim().trimEnd('/'))
     var token: String
-        get() = sp.getString("token", "")!!
-        set(v) = sp.edit().putString("token", v.trim()).apply()
+        get() = str("token", "")
+        set(v) = put("token", v.trim())
     var enabled: Boolean
-        get() = sp.getBoolean("enabled", true)
-        set(v) = sp.edit().putBoolean("enabled", v).apply()
+        get() = bool("enabled", true)
+        set(v) = put("enabled", v)
     var incomingOnly: Boolean
-        get() = sp.getBoolean("incomingOnly", false)
-        set(v) = sp.edit().putBoolean("incomingOnly", v).apply()
+        get() = bool("incomingOnly", false)
+        set(v) = put("incomingOnly", v)
     /** 0 = VOICE_RECOGNITION (default, clearest on most phones), 1 = MIC, 2 = VOICE_COMMUNICATION, 3 = CAMCORDER */
     var audioSource: Int
         get() = sp.getInt("audioSource", 0)
@@ -25,4 +30,47 @@ class Prefs(ctx: Context) {
     var keepDays: Int
         get() = sp.getInt("keepDays", 7)
         set(v) = sp.edit().putInt("keepDays", v).apply()
+
+    // ---- AI assistant: call screening (CallScreeningService) ----
+    var screenBlockList: Boolean            // numbers in your vault's caller book marked spam (incl. auto-blocked)
+        get() = bool("screenBlockList", true)
+        set(v) = put("screenBlockList", v)
+    var screenTelemarketing: Boolean        // TRAI 140-series promotional numbers
+        get() = bool("screenTelemarketing", true)
+        set(v) = put("screenTelemarketing", v)
+    /** What to do with other unknown numbers: 0 = ring normally, 1 = silence (still shows), 2 = reject + SMS. */
+    var unknownAction: Int
+        get() = sp.getInt("unknownAction", 0)
+        set(v) = sp.edit().putInt("unknownAction", v).apply()
+    var screenInternational: Boolean        // silence non-+91 numbers (international scam calls)
+        get() = bool("screenInternational", true)
+        set(v) = put("screenInternational", v)
+    var smsReply: Boolean
+        get() = bool("smsReply", false)
+        set(v) = put("smsReply", v)
+    var smsText: String
+        get() = str("smsText", DEFAULT_SMS)
+        set(v) = put("smsText", v.take(300))
+    var blockList: Set<String>
+        get() = sp.getStringSet("blockList", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("blockList", v).apply()
+    var allowList: Set<String>
+        get() = sp.getStringSet("allowList", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("allowList", v).apply()
+    var rulesSyncedAt: Long
+        get() = sp.getLong("rulesSyncedAt", 0)
+        set(v) = sp.edit().putLong("rulesSyncedAt", v).apply()
+
+    // ---- SIM calls: import the Samsung Phone app's own recordings (both sides, clean audio) ----
+    var importSimCalls: Boolean
+        get() = bool("importSimCalls", true)
+        set(v) = put("importSimCalls", v)
+    var lastImportedAt: Long                // MediaStore DATE_ADDED (seconds) of the newest imported file
+        get() = sp.getLong("lastImportedAt", 0)
+        set(v) = sp.edit().putLong("lastImportedAt", v).apply()
+
+    companion object {
+        const val DEFAULT_SMS = "Hi, I don't take calls from unknown numbers. Please text me your name and what " +
+            "it's about, and I'll call back. (Auto-reply)"
+    }
 }

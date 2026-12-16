@@ -53,6 +53,27 @@ CREATE TABLE IF NOT EXISTS contacts (
   note TEXT NOT NULL DEFAULT ''
 );
 -- Full-text search across calls (unicode61 tokenizer handles Devanagari).
+-- Calls the phone's screening service rejected or silenced (no audio). Purged with the same retention.
+CREATE TABLE IF NOT EXISTS screened_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  number TEXT NOT NULL,
+  action TEXT NOT NULL,                         -- reject | silence | allow
+  reason TEXT NOT NULL DEFAULT '',
+  sms_sent INTEGER NOT NULL DEFAULT 0,
+  at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_screened_at ON screened_calls(at DESC);
+-- Google Drive copies of transcripts/summaries. The Drive file outlives the 7-day purge on purpose.
+CREATE TABLE IF NOT EXISTS drive_sync (
+  id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending',      -- pending | done | failed
+  file_id TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v BLOB NOT NULL, expires REAL NOT NULL DEFAULT 0);
 CREATE VIRTUAL TABLE IF NOT EXISTS rec_fts USING fts5(
   id UNINDEXED, title, contact, transcript, summary, tokenize = 'unicode61 remove_diacritics 2'
 );
@@ -73,6 +94,10 @@ class Store:
             if "folder" not in cols:                      # upgrade a pre-folder database in place
                 db.execute("ALTER TABLE recordings ADD COLUMN folder TEXT NOT NULL DEFAULT 'Unsorted'")
             db.execute("CREATE INDEX IF NOT EXISTS idx_rec_folder ON recordings(folder)")
+            icols = {r[1] for r in db.execute("PRAGMA table_info(insights)")}
+            for col in ("summary_local", "intent"):            # multilingual summaries (in-place upgrade)
+                if col not in icols:
+                    db.execute(f"ALTER TABLE insights ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             db.commit()
 
     def _db(self) -> sqlite3.Connection:
@@ -107,7 +132,7 @@ class Store:
         # Empty q: newest first. Otherwise full-text over title, contact, transcript and summary, best match first,
         # with a highlighted snippet. All values are bound parameters.
         if q:
-            sql = ("SELECT r.*, i.status, i.summary, i.actions, i.spam_score, i.spam_reasons, i.language, "
+            sql = ("SELECT r.*, i.status, i.summary, i.summary_local, i.intent, i.actions, i.spam_score, i.spam_reasons, i.language, "
                    "c.label AS contact_label, c.spam AS contact_spam, "
                    "snippet(rec_fts, -1, '[', ']', ' … ', 12) AS snippet "
                    "FROM rec_fts JOIN recordings r ON r.id = rec_fts.id LEFT JOIN insights i ON i.id = r.id "
@@ -115,7 +140,7 @@ class Store:
                    "WHERE rec_fts MATCH :q AND (:folder = '' OR r.folder = :folder) ORDER BY rank LIMIT :limit")
             params = {"q": fts_query(q), "folder": folder, "limit": limit}
         else:
-            sql = ("SELECT r.*, i.status, i.summary, i.actions, i.spam_score, i.spam_reasons, i.language, "
+            sql = ("SELECT r.*, i.status, i.summary, i.summary_local, i.intent, i.actions, i.spam_score, i.spam_reasons, i.language, "
                    "c.label AS contact_label, c.spam AS contact_spam, '' AS snippet "
                    "FROM recordings r LEFT JOIN insights i ON i.id = r.id "
                    "LEFT JOIN contacts c ON c.key = lower(trim(r.contact)) "
@@ -146,14 +171,19 @@ class Store:
             return r["id"] if n else None
 
     def save_insights(self, rid: str, *, language: str, transcript: str, segments: list, summary: str,
-                      actions: list, spam_score: float, spam_reasons: list, engine: str) -> None:
+                      actions: list, spam_score: float, spam_reasons: list, engine: str,
+                      summary_local: str = "", intent: str = "") -> None:
         with closing(self._db()) as db, db:
             db.execute("UPDATE insights SET status='done', language=?, transcript=?, segments=?, summary=?, actions=?, "
-                       "spam_score=?, spam_reasons=?, engine=?, error='', updated_at=? WHERE id=?",
+                       "spam_score=?, spam_reasons=?, engine=?, summary_local=?, intent=?, error='', updated_at=? "
+                       "WHERE id=?",
                        (language, transcript, json.dumps(segments, ensure_ascii=False), summary,
                         json.dumps(actions, ensure_ascii=False), spam_score,
-                        json.dumps(spam_reasons, ensure_ascii=False), engine, _now(), rid))
-            db.execute("UPDATE rec_fts SET transcript=?, summary=? WHERE id=?", (transcript, summary, rid))
+                        json.dumps(spam_reasons, ensure_ascii=False), engine, summary_local, intent, _now(), rid))
+            db.execute("UPDATE rec_fts SET transcript=?, summary=? WHERE id=?",
+                       (transcript, f"{summary}\n{summary_local}".strip(), rid))
+            db.execute("INSERT INTO drive_sync (id, updated_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET "
+                       "status='pending', attempts=0, error='', updated_at=excluded.updated_at", (rid, _now()))
 
     def fail_insights(self, rid: str, error: str) -> None:
         with closing(self._db()) as db, db:
@@ -203,6 +233,87 @@ class Store:
             return db.execute("SELECT COUNT(*) FROM recordings WHERE lower(trim(contact)) = ?",
                               (contact_key(display),)).fetchone()[0]
 
+    def spam_numbers(self) -> list[str]:
+        """Caller-book entries marked spam: the phone's screening service rejects these."""
+        with closing(self._db()) as db:
+            return [r[0] for r in db.execute("SELECT display FROM contacts WHERE spam=1 ORDER BY display")]
+
+    def allowed_numbers(self) -> list[str]:
+        """Caller-book entries with a label and no spam mark: never screened."""
+        with closing(self._db()) as db:
+            return [r[0] for r in db.execute("SELECT display FROM contacts WHERE spam=0 AND label<>'' ORDER BY display")]
+
+    # ---------- screened calls (from the phone) ----------
+    def add_screened(self, events: list[dict]) -> int:
+        now = _now()
+        with closing(self._db()) as db, db:
+            db.executemany("INSERT INTO screened_calls (number, action, reason, sms_sent, at, created_at) "
+                           "VALUES (:number, :action, :reason, :sms_sent, :at, :created_at)",
+                           [{**e, "created_at": now} for e in events])
+        return len(events)
+
+    def screened(self, limit: int = 200) -> list[dict]:
+        with closing(self._db()) as db:
+            return [dict(r) for r in db.execute(
+                "SELECT s.*, c.label AS contact_label FROM screened_calls s "
+                "LEFT JOIN contacts c ON c.key = lower(trim(s.number)) ORDER BY s.at DESC LIMIT ?", (limit,))]
+
+    # ---------- Google Drive sync queue ----------
+    def drive_pending(self, max_attempts: int = 8, limit: int = 20) -> list[str]:
+        with closing(self._db()) as db:
+            return [r[0] for r in db.execute(
+                "SELECT d.id FROM drive_sync d JOIN insights i ON i.id = d.id WHERE d.status='pending' "
+                "AND i.status='done' AND d.attempts < ? ORDER BY d.updated_at LIMIT ?", (max_attempts, limit))]
+
+    def drive_mark(self, rid: str, *, ok: bool, file_id: str = "", error: str = "") -> None:
+        with closing(self._db()) as db, db:
+            if ok:
+                db.execute("UPDATE drive_sync SET status='done', file_id=?, error='', updated_at=? WHERE id=?",
+                           (file_id, _now(), rid))
+            else:   # stays pending until max_attempts; the UI shows the last error
+                db.execute("UPDATE drive_sync SET attempts=attempts+1, error=?, updated_at=?, "
+                           "status=CASE WHEN attempts+1 >= 8 THEN 'failed' ELSE 'pending' END WHERE id=?",
+                           (error[:300], _now(), rid))
+
+    def drive_file_id(self, rid: str) -> str:
+        with closing(self._db()) as db:
+            r = db.execute("SELECT file_id FROM drive_sync WHERE id=?", (rid,)).fetchone()
+        return r[0] if r else ""
+
+    def drive_requeue_all(self) -> int:
+        """After (re)connecting Drive: everything not yet copied goes back in the queue, failures included."""
+        with closing(self._db()) as db, db:
+            db.execute("INSERT OR IGNORE INTO drive_sync (id, updated_at) SELECT id, ? FROM insights "
+                       "WHERE status='done'", (_now(),))
+            return db.execute("UPDATE drive_sync SET status='pending', attempts=0 WHERE status<>'done'").rowcount
+
+    def drive_stats(self) -> dict:
+        with closing(self._db()) as db:
+            rows = db.execute("SELECT status, COUNT(*) FROM drive_sync GROUP BY status").fetchall()
+            err = db.execute("SELECT error FROM drive_sync WHERE error<>'' ORDER BY updated_at DESC LIMIT 1").fetchone()
+        return {**{r[0]: r[1] for r in rows}, "last_error": err[0] if err else ""}
+
+    # ---------- small key/value store (OAuth state, encrypted Drive token) ----------
+    def kv_put(self, k: str, v: bytes, ttl_s: float = 0) -> None:
+        import time
+        with closing(self._db()) as db, db:
+            db.execute("INSERT INTO kv (k, v, expires) VALUES (?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, "
+                       "expires=excluded.expires", (k, v, time.time() + ttl_s if ttl_s else 0))
+
+    def kv_get(self, k: str) -> bytes | None:
+        import time
+        with closing(self._db()) as db:
+            r = db.execute("SELECT v, expires FROM kv WHERE k=?", (k,)).fetchone()
+        if not r or (r[1] and r[1] < time.time()):
+            return None
+        return bytes(r[0])
+
+    def kv_pop(self, k: str) -> bytes | None:
+        v = self.kv_get(k)
+        with closing(self._db()) as db, db:
+            db.execute("DELETE FROM kv WHERE k=?", (k,))
+        return v
+
     def get(self, rid: str) -> dict | None:
         with closing(self._db()) as db:
             r = db.execute("SELECT * FROM recordings WHERE id=?", (rid,)).fetchone()
@@ -226,6 +337,9 @@ class Store:
             ids = [r["id"] for r in db.execute("SELECT id FROM recordings WHERE created_at < ?", (cutoff,))]
         for rid in ids:
             self.delete(rid)
+        with closing(self._db()) as db, db:
+            db.execute("DELETE FROM screened_calls WHERE created_at < ?", (cutoff,))
+            db.execute("DELETE FROM kv WHERE expires > 0 AND expires < strftime('%s','now')")
         return len(ids)
 
 

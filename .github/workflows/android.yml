@@ -27,13 +27,13 @@ jobs:
             echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
-      - name: Build APK + lint
+      - name: Unit tests + build APK + lint
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon assembleRelease lintRelease
+        run: gradle --no-daemon testReleaseUnitTest assembleRelease lintRelease
       - run: |
           mkdir -p out && cp android/app/build/outputs/apk/release/app-release.apk "out/CallRecorder-${GITHUB_RUN_NUMBER}.apk"
           sha256sum out/*.apk | tee out/SHA256SUMS

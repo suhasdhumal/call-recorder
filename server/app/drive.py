@@ -1,9 +1,13 @@
 """Google Drive copy of each call's transcript and summary (owner's own Drive, OAuth on the server).
 
 Scope is `drive.file`: the app sees only files and folders it created itself, nothing else in the Drive.
-Layout:  <DRIVE_ROOT>/<yyyy-MM>/<App>/<yyyy-MM-dd HH-mm  In/Out App · Contact>   (Google Doc)
+Layout:  <DRIVE_ROOT>/<yyyy-MM>/<App>/<yyyy-MM-dd HH-mm App · Contact>        (Google Doc: summary + transcript)
+         <DRIVE_ROOT>/<yyyy-MM>/<App>/<yyyy-MM-dd HH-mm App · Contact>.m4a    (the call audio, DRIVE_UPLOAD_AUDIO=1)
          DRIVE_LAYOUT=app_month swaps the two levels.
 The Drive copy is NOT deleted by the 7-day retention: that applies to the VM and the phone only.
+
+The Google OAuth client (ID + secret) comes from deploy/.env, or is pasted once on the web page by the signed-in
+owner (stored encrypted in SQLite), so no VM editing is needed.
 
 The refresh token is stored in SQLite encrypted with RECORDING_MASTER_KEY (same envelope as recordings).
 OAuth uses PKCE plus a one-time state kept server-side, because the session cookie is SameSite=Strict and is
@@ -16,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import urllib.error
@@ -37,6 +42,10 @@ SCOPE = "https://www.googleapis.com/auth/drive.file"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 DOC_MIME = "application/vnd.google-apps.document"
 TOKEN_KEY, TOKEN_AAD = "drive.token", "drive-token"
+CLIENT_KEY, CLIENT_AAD = "drive.client", "drive-client"
+AUDIO_EXT = {"audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".aac", "audio/webm": ".webm",
+             "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
+             "audio/amr": ".amr", "audio/3gpp": ".3gp"}
 APP_NAMES = {"whatsapp": "WhatsApp", "phone": "Phone", "meet": "Meet", "other": "Other", "": "Other"}
 LANG_NAMES = {"en": "English", "hi": "Hindi", "mr": "Marathi", "hinglish": "Hinglish"}
 
@@ -49,21 +58,57 @@ class NeedsReconnect(DriveError):
     """Refresh token revoked or expired (Google expires them after 7 days while the OAuth app is in Testing)."""
 
 
-def config() -> dict:
-    return {"client_id": os.environ.get("GOOGLE_CLIENT_ID", ""),
-            "client_secret": os.environ.get("GOOGLE_CLIENT_SECRET", ""),
+def config(store: Store | None = None, master_key: bytes = b"") -> dict:
+    cid, secret = os.environ.get("GOOGLE_CLIENT_ID", ""), os.environ.get("GOOGLE_CLIENT_SECRET", "")
+    if not (cid and secret) and store is not None and master_key:
+        blob = store.kv_get(CLIENT_KEY)
+        if blob:
+            saved = json.loads(crypto.decrypt(master_key, CLIENT_AAD, blob))
+            cid, secret = saved["client_id"], saved["client_secret"]
+    return {"client_id": cid, "client_secret": secret,
+            "client_from_env": bool(os.environ.get("GOOGLE_CLIENT_ID")),
             "public_url": os.environ.get("PUBLIC_URL", "https://callrecorder.work.gd").rstrip("/"),
             "root": os.environ.get("DRIVE_ROOT_FOLDER", "Call Recorder"),
-            "layout": os.environ.get("DRIVE_LAYOUT", "month_app")}
+            "layout": os.environ.get("DRIVE_LAYOUT", "month_app"),
+            "audio": os.environ.get("DRIVE_UPLOAD_AUDIO", "1") == "1"}
 
 
-def configured() -> bool:
-    c = config()
+def configured(store: Store | None = None, master_key: bytes = b"") -> bool:
+    c = config(store, master_key)
     return bool(c["client_id"] and c["client_secret"])
+
+
+CLIENT_ID_RE = re.compile(r"^[0-9]{6,20}-[a-z0-9]{20,40}\.apps\.googleusercontent\.com$")
+
+
+def save_client(store: Store, master_key: bytes, client_id: str, client_secret: str) -> None:
+    """Owner pastes the OAuth client from Google Cloud on the web page; kept encrypted like the token."""
+    client_id, client_secret = client_id.strip(), client_secret.strip()
+    if not CLIENT_ID_RE.match(client_id):
+        raise DriveError("that doesn't look like an OAuth client ID (…apps.googleusercontent.com)")
+    if not (10 <= len(client_secret) <= 100) or any(c.isspace() for c in client_secret):
+        raise DriveError("that doesn't look like an OAuth client secret")
+    store.kv_put(CLIENT_KEY, crypto.encrypt(master_key, CLIENT_AAD, json.dumps(
+        {"client_id": client_id, "client_secret": client_secret}).encode()))
 
 
 def redirect_uri() -> str:
     return config()["public_url"] + "/drive/callback"
+
+
+def _http_location(url: str, data: bytes, headers: dict, timeout: int = 60) -> str:
+    """Start a resumable upload; Google answers with the upload URL in the Location header."""
+    if not url.startswith("https://"):
+        raise ValueError("Google endpoints are https only")
+    req = urllib.request.Request(url, data=data, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 (fixed Google endpoint)
+            loc = r.headers.get("Location", "")
+    except urllib.error.HTTPError as e:
+        raise DriveError(f"{e.code} {e.read()[:300].decode(errors='replace')}") from e
+    if not loc.startswith("https://www.googleapis.com/"):
+        raise DriveError("Google returned no upload URL")
+    return loc
 
 
 def _http(method: str, url: str, *, data: bytes | None = None, headers: dict | None = None,
@@ -84,12 +129,12 @@ def _http(method: str, url: str, *, data: bytes | None = None, headers: dict | N
 
 
 # ---------- OAuth ----------
-def start_auth(store: Store) -> str:
+def start_auth(store: Store, master_key: bytes) -> str:
     """URL to send the owner's browser to. State + PKCE verifier live server-side for 10 minutes, single use."""
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     store.kv_put(f"oauth:{state}", verifier.encode(), ttl_s=600)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    q = {"client_id": config()["client_id"], "redirect_uri": redirect_uri(), "response_type": "code",
+    q = {"client_id": config(store, master_key)["client_id"], "redirect_uri": redirect_uri(), "response_type": "code",
          "scope": SCOPE, "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true",
          "state": state, "code_challenge": challenge, "code_challenge_method": "S256"}
     return AUTH_URL + "?" + urllib.parse.urlencode(q)
@@ -99,7 +144,7 @@ def finish_auth(store: Store, master_key: bytes, state: str, code: str) -> None:
     verifier = store.kv_pop(f"oauth:{state}") if state else None
     if not verifier:
         raise DriveError("sign-in link expired or already used; start again from the app")
-    c = config()
+    c = config(store, master_key)
     tok = _http("POST", TOKEN_URL, data=urllib.parse.urlencode({
         "code": code, "client_id": c["client_id"], "client_secret": c["client_secret"],
         "redirect_uri": redirect_uri(), "grant_type": "authorization_code",
@@ -122,10 +167,13 @@ def _load_token(store: Store, master_key: bytes) -> dict | None:
 
 
 def status(store: Store, master_key: bytes) -> dict:
-    tok = _load_token(store, master_key) if configured() else None
-    return {"configured": configured(), "connected": bool(tok and not tok.get("broken")),
+    c = config(store, master_key)
+    ok = bool(c["client_id"] and c["client_secret"])
+    tok = _load_token(store, master_key) if ok else None
+    return {"configured": ok, "client_from_env": c["client_from_env"],
+            "connected": bool(tok and not tok.get("broken")),
             "needs_reconnect": bool(tok and tok.get("broken")), "connected_at": (tok or {}).get("connected_at"),
-            "root": config()["root"], "queue": store.drive_stats()}
+            "root": c["root"], "audio": c["audio"], "redirect_uri": redirect_uri(), "queue": store.drive_stats()}
 
 
 def disconnect(store: Store, master_key: bytes) -> None:
@@ -142,8 +190,9 @@ def disconnect(store: Store, master_key: bytes) -> None:
 
 # ---------- Drive client ----------
 class Drive:
-    def __init__(self, store: Store, master_key: bytes, http=None):
-        self.store, self.key, self.http = store, master_key, http or _http
+    def __init__(self, store: Store, master_key: bytes, http=None, http_location=None):
+        self.store, self.key = store, master_key
+        self.http, self.http_location = http or _http, http_location or _http_location
         self._access: tuple[str, float] | None = None
         self._folders: dict[str, str] = json.loads(store.kv_get("drive.folders") or b"{}")
 
@@ -153,7 +202,7 @@ class Drive:
         tok = _load_token(self.store, self.key)
         if not tok or tok.get("broken"):
             raise NeedsReconnect("Drive is not connected")
-        c = config()
+        c = config(self.store, self.key)
         try:
             r = self.http("POST", TOKEN_URL, data=urllib.parse.urlencode({
                 "client_id": c["client_id"], "client_secret": c["client_secret"],
@@ -207,6 +256,16 @@ class Drive:
         return r["id"]
 
 
+    def upload_file(self, folder_id: str, name: str, mime: str, data: bytes) -> str:
+        """Resumable upload (works for long calls well past the 5 MB multipart limit)."""
+        loc = self.http_location("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id",
+                                 json.dumps({"name": name, "parents": [folder_id]}).encode(),
+                                 self._auth({"Content-Type": "application/json; charset=UTF-8",
+                                             "X-Upload-Content-Type": mime,
+                                             "X-Upload-Content-Length": str(len(data))}))
+        return self.http("PUT", loc, data=data, headers={"Content-Type": mime}, timeout=600)["id"]
+
+
 def doc_path(row: dict) -> tuple[list[str], str]:
     c = config()
     started = _parse_time(row.get("started_at", ""))
@@ -251,13 +310,14 @@ def render(row: dict, ins: dict) -> str:
 
 
 def sync_pending(store: Store, master_key: bytes, drive: Drive | None = None) -> int:
-    """Copy finished calls to Drive. Safe to call often; does nothing when Drive isn't connected."""
-    if not configured():
+    """Copy finished calls (notes + audio) to Drive. Safe to call often; no-op until Drive is connected."""
+    if not configured(store, master_key):
         return 0
     tok = _load_token(store, master_key)
     if not tok or tok.get("broken"):
         return 0
     drive = drive or Drive(store, master_key)
+    with_audio = config()["audio"]
     done = 0
     for rid in store.drive_pending():
         row, ins = store.get(rid), store.insights(rid)
@@ -265,14 +325,20 @@ def sync_pending(store: Store, master_key: bytes, drive: Drive | None = None) ->
             continue
         try:
             path, name = doc_path(row)
-            prev, text = store.drive_file_id(rid), render(row, ins)
+            folder = drive.folder(path)
+            prev, prev_audio = store.drive_file_ids(rid)
+            text = render(row, ins)
             try:
-                fid = drive.upload_doc(drive.folder(path), name, text, existing_id=prev)
+                fid = drive.upload_doc(folder, name, text, existing_id=prev)
             except DriveError as e:
                 if not (prev and str(e).startswith("404")):
                     raise
-                fid = drive.upload_doc(drive.folder(path), name, text)     # the old doc was deleted in Drive
-            store.drive_mark(rid, ok=True, file_id=fid)
+                fid = drive.upload_doc(folder, name, text)     # the old doc was deleted in Drive
+            audio_id = prev_audio
+            if with_audio and not prev_audio:                  # audio never changes: upload once
+                audio_id = drive.upload_file(folder, name + AUDIO_EXT.get(row["mime"], ".m4a"), row["mime"],
+                                             store.audio(rid))
+            store.drive_mark(rid, ok=True, file_id=fid, audio_file_id=audio_id)
             done += 1
         except NeedsReconnect as e:
             log.warning("drive: %s", e)

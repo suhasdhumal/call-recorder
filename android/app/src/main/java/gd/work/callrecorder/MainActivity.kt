@@ -304,7 +304,45 @@ class MainActivity : AppCompatActivity() {
                 if (!token.text.isNullOrBlank()) prefs.token = token.text.toString()
                 Workers.uploadNow(this); Workers.syncScreening(this); toast("Saved"); render()
             }))
+        val driveStatus = statusLine(false, "Checking…")
+        col.addView(card(
+            heading("Google Drive"),
+            driveStatus,
+            body("Every call's recording, English summary, summary in the call's language and transcript are copied to " +
+                "your Google Drive › Call Recorder › month › app. Drive copies stay after the 7-day cleanup."),
+            button("Connect Google Drive", filled = true) { openUri(Uri.parse("${prefs.server}/drive/connect")) },
+            button("Open Google Drive") { openUri(Uri.parse("https://drive.google.com/drive/my-drive")) }))
+        loadDriveStatus(driveStatus)
         col.addView(note("Version ${BuildConfig.VERSION_NAME}. Install updates over adb (Play Protect blocks sideloading here)."))
+    }
+
+    /** Reads /api/drive with the device token off the main thread and fills in the status line. */
+    private fun loadDriveStatus(line: TextView) {
+        if (prefs.token.isBlank()) { line.text = "●  Connect the vault first (above)"; return }
+        val server = prefs.server; val token = prefs.token
+        Thread {
+            val (ok, text) = try {
+                val http = okhttp3.OkHttpClient.Builder().callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+                http.newCall(okhttp3.Request.Builder().url("$server/api/drive").header("Authorization", "Bearer $token")
+                    .build()).execute().use { r ->
+                    if (!r.isSuccessful) false to "Vault said ${r.code}"
+                    else {
+                        val j = org.json.JSONObject(r.body!!.string()); val q = j.optJSONObject("queue")
+                        val done = q?.optInt("done") ?: 0; val waiting = q?.optInt("pending") ?: 0
+                        val last = q?.optString("last_sync").orEmpty().take(16).replace('T', ' ')
+                        when {
+                            !j.optBoolean("configured") -> false to "Not set up: one-time Google setup on the vault web page"
+                            j.optBoolean("needs_reconnect") -> false to "Google sign-in expired: tap Connect again"
+                            !j.optBoolean("connected") -> false to "Not connected: tap Connect Google Drive"
+                            else -> true to "Connected · $done copied, $waiting waiting" + if (last.isNotBlank()) " · last $last UTC" else ""
+                        }
+                    }
+                }
+            } catch (e: Exception) { false to "Can't reach the vault (${e.javaClass.simpleName})" }
+            runOnUiThread {
+                line.text = "●  $text"; line.setTextColor(color(if (ok) R.color.ok else R.color.warn))
+            }
+        }.start()
     }
 
     // ---------------- actions ----------------

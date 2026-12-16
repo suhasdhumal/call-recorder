@@ -1,8 +1,9 @@
 # Google Drive: copy transcripts + summaries to your Drive
 
-The worker writes one Google Doc per call to **My Drive › Call Recorder › 2026-12 › WhatsApp** (or `Phone`):
-English summary, summary in the call's language (Hindi / Marathi / Hinglish), action items, timestamped transcript.
-Audio is never uploaded. The 7-day purge covers the VM and the phone only; Drive copies stay until you delete them.
+For every call the worker puts two files in **My Drive › Call Recorder › 2026-12 › WhatsApp** (or `Phone`):
+the recording itself (`.m4a`) and a Google Doc with the English summary, the summary in the call's language
+(Hindi / Marathi / Hinglish), action items and the timestamped transcript. `DRIVE_UPLOAD_AUDIO=0` keeps audio out.
+Free Google accounts have 15 GB; a 10-minute call is about 5 MB. The 7-day purge covers the VM and the phone only; Drive copies stay until you delete them.
 
 Least privilege: scope `drive.file`, so the app can see only the folders and Docs it created, nothing else in your
 Drive. The refresh token is stored encrypted with `RECORDING_MASTER_KEY`.
@@ -21,17 +22,12 @@ Drive. The refresh token is stored encrypted with `RECORDING_MASTER_KEY`.
    disabled, it still works; the vault shows **Reconnect Drive** when the token expires, and nothing is lost: the
    queue waits.
 
-## 2. VM
-```bash
-cd /opt/call-recorder/deploy
-read -rp "Client ID: " CID; read -rsp "Client secret: " CS; echo
-sed -i '/^GOOGLE_CLIENT_ID=/d;/^GOOGLE_CLIENT_SECRET=/d' .env
-printf 'GOOGLE_CLIENT_ID=%s\nGOOGLE_CLIENT_SECRET=%s\nPUBLIC_URL=https://callrecorder.work.gd\n' "$CID" "$CS" >> .env
-unset CID CS; chmod 600 .env
-docker compose up -d recorder worker
-```
+## 2. Paste the client into Call Recorder (no VM editing)
+Open <https://callrecorder.work.gd> → **Google Drive · AI assistant** → paste the client ID and secret → **Save and
+connect**. (Alternatively put `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` in `deploy/.env`; that wins if both exist.)
 
 ## 3. Connect
-Open <https://callrecorder.work.gd> → **AI assistant › Connect Drive** → pick your Google account → allow.
+Google opens: pick your account → (unverified app screen: **Advanced › Go to Call Recorder**) → **Continue**.
+The phone app's **Setup › Google Drive** shows the same status and has a **Connect Google Drive** button.
 Every call already transcribed is copied within a few minutes. **Copy all again** re-syncs (updates the same Docs,
 no duplicates). **Disconnect** revokes the token; files already in Drive stay.

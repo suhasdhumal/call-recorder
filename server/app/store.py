@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS drive_sync (
   id TEXT PRIMARY KEY REFERENCES recordings(id) ON DELETE CASCADE,
   status TEXT NOT NULL DEFAULT 'pending',      -- pending | done | failed
   file_id TEXT NOT NULL DEFAULT '',
+  audio_file_id TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
   attempts INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT ''
@@ -98,6 +99,8 @@ class Store:
             for col in ("summary_local", "intent"):            # multilingual summaries (in-place upgrade)
                 if col not in icols:
                     db.execute(f"ALTER TABLE insights ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "audio_file_id" not in {r[1] for r in db.execute("PRAGMA table_info(drive_sync)")}:
+                db.execute("ALTER TABLE drive_sync ADD COLUMN audio_file_id TEXT NOT NULL DEFAULT ''")
             db.commit()
 
     def _db(self) -> sqlite3.Connection:
@@ -265,20 +268,21 @@ class Store:
                 "SELECT d.id FROM drive_sync d JOIN insights i ON i.id = d.id WHERE d.status='pending' "
                 "AND i.status='done' AND d.attempts < ? ORDER BY d.updated_at LIMIT ?", (max_attempts, limit))]
 
-    def drive_mark(self, rid: str, *, ok: bool, file_id: str = "", error: str = "") -> None:
+    def drive_mark(self, rid: str, *, ok: bool, file_id: str = "", audio_file_id: str = "", error: str = "") -> None:
         with closing(self._db()) as db, db:
             if ok:
-                db.execute("UPDATE drive_sync SET status='done', file_id=?, error='', updated_at=? WHERE id=?",
-                           (file_id, _now(), rid))
+                db.execute("UPDATE drive_sync SET status='done', file_id=?, audio_file_id=?, error='', updated_at=? "
+                           "WHERE id=?", (file_id, audio_file_id, _now(), rid))
             else:   # stays pending until max_attempts; the UI shows the last error
                 db.execute("UPDATE drive_sync SET attempts=attempts+1, error=?, updated_at=?, "
                            "status=CASE WHEN attempts+1 >= 8 THEN 'failed' ELSE 'pending' END WHERE id=?",
                            (error[:300], _now(), rid))
 
-    def drive_file_id(self, rid: str) -> str:
+    def drive_file_ids(self, rid: str) -> tuple[str, str]:
+        """(Google Doc id, audio file id) from an earlier sync, '' when not uploaded yet."""
         with closing(self._db()) as db:
-            r = db.execute("SELECT file_id FROM drive_sync WHERE id=?", (rid,)).fetchone()
-        return r[0] if r else ""
+            r = db.execute("SELECT file_id, audio_file_id FROM drive_sync WHERE id=?", (rid,)).fetchone()
+        return (r[0], r[1]) if r else ("", "")
 
     def drive_requeue_all(self) -> int:
         """After (re)connecting Drive: everything not yet copied goes back in the queue, failures included."""
@@ -290,8 +294,10 @@ class Store:
     def drive_stats(self) -> dict:
         with closing(self._db()) as db:
             rows = db.execute("SELECT status, COUNT(*) FROM drive_sync GROUP BY status").fetchall()
-            err = db.execute("SELECT error FROM drive_sync WHERE error<>'' ORDER BY updated_at DESC LIMIT 1").fetchone()
-        return {**{r[0]: r[1] for r in rows}, "last_error": err[0] if err else ""}
+            err = db.execute("SELECT error FROM drive_sync WHERE status<>'done' AND error<>'' "
+                             "ORDER BY updated_at DESC LIMIT 1").fetchone()
+            last = db.execute("SELECT MAX(updated_at) FROM drive_sync WHERE status='done'").fetchone()
+        return {**{r[0]: r[1] for r in rows}, "last_error": err[0] if err else "", "last_sync": last[0] or ""}
 
     # ---------- small key/value store (OAuth state, encrypted Drive token) ----------
     def kv_put(self, k: str, v: bytes, ttl_s: float = 0) -> None:

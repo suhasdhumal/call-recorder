@@ -8,14 +8,17 @@ import android.content.Context
 import android.content.Intent
 
 object Notifier {
-    const val CH_REC = "recording"
-    const val CH_WARN = "warnings"
+    const val CH_REC = "recording"          // the one ongoing notice Android requires while the mic records
+    const val CH_WARN = "quiet"             // everything else: silent, no heads-up, no badge
     const val ID_REC = 1
 
     fun channels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_REC, "Recording in progress", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_WARN, "Problems", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CH_REC, "Recording in progress", NotificationManager.IMPORTANCE_LOW)
+            .apply { setShowBadge(false) })
+        nm.createNotificationChannel(NotificationChannel(CH_WARN, "Notices", NotificationManager.IMPORTANCE_MIN)
+            .apply { setShowBadge(false) })
+        nm.deleteNotificationChannel("warnings")                 // old, louder channel from earlier builds
     }
 
     private fun open(ctx: Context) = PendingIntent.getActivity(
@@ -37,7 +40,8 @@ object Notifier {
         channels(ctx)
         ctx.getSystemService(NotificationManager::class.java).notify(
             2, Notification.Builder(ctx, CH_WARN).setSmallIcon(R.drawable.ic_stat_shield)
-                .setContentTitle(title).setContentText(text).setContentIntent(open(ctx)).setAutoCancel(true).build())
+                .setContentTitle(title).setContentText(text).setContentIntent(open(ctx)).setAutoCancel(true)
+                .setOnlyAlertOnce(true).build())
     }
 
     fun purgeOffer(ctx: Context, count: Int, days: Int) {
@@ -46,7 +50,7 @@ object Notifier {
         ctx.getSystemService(NotificationManager::class.java).notify(3, Notification.Builder(ctx, CH_WARN)
             .setSmallIcon(R.drawable.ic_stat_shield).setContentTitle("$count phone-call recording(s) over $days days old")
             .setContentText("Tap to delete them from this phone (your 7-day rule). Vault/Drive copies are unaffected.")
-            .setContentIntent(pi).setAutoCancel(true).build())
+            .setContentIntent(pi).setAutoCancel(true).setOnlyAlertOnce(true).build())
     }
 
     fun cancelRecording(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(ID_REC)

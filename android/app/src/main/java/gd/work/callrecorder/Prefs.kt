@@ -17,8 +17,9 @@ class Prefs(ctx: Context) {
     var token: String
         get() = str("token", "")
         set(v) = put("token", v.trim())
+    /** WhatsApp mic capture through the accessibility service. Off by default: SIM calls use Samsung's recorder. */
     var enabled: Boolean
-        get() = bool("enabled", true)
+        get() = bool("enabled", false)
         set(v) = put("enabled", v)
     var incomingOnly: Boolean
         get() = bool("incomingOnly", false)
@@ -65,6 +66,9 @@ class Prefs(ctx: Context) {
     var importSimCalls: Boolean
         get() = bool("importSimCalls", true)
         set(v) = put("importSimCalls", v)
+    var lastPurgeOffer: Long
+        get() = sp.getLong("lastPurgeOffer", 0)
+        set(v) = sp.edit().putLong("lastPurgeOffer", v).apply()
     var lastImportedAt: Long                // MediaStore DATE_ADDED (seconds) of the newest imported file
         get() = sp.getLong("lastImportedAt", 0)
         set(v) = sp.edit().putLong("lastImportedAt", v).apply()

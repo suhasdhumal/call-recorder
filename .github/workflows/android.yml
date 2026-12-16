@@ -33,7 +33,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon testReleaseUnitTest assembleRelease lintRelease
+        run: gradle --no-daemon testDebugUnitTest assembleRelease lintRelease
       - run: |
           mkdir -p out && cp android/app/build/outputs/apk/release/app-release.apk "out/CallRecorder-${GITHUB_RUN_NUMBER}.apk"
           sha256sum out/*.apk | tee out/SHA256SUMS

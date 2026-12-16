@@ -236,6 +236,10 @@ class FakeGoogle:
             return {"access_token": "at", "expires_in": 3600, "refresh_token": "rt-1"}
         if method == "GET":
             return {"files": []}
+        if method == "PUT":                                   # resumable upload body (the audio)
+            self.n += 1
+            self.files[f"a{self.n}"] = data
+            return {"id": f"a{self.n}"}
         self.n += 1
         fid = url.rsplit("/files/", 1)[-1].split("?")[0] if method == "PATCH" else f"f{self.n}"
         self.files[fid] = (data or b"").decode("utf-8", "replace")
@@ -247,6 +251,8 @@ def test_drive_oauth_and_sync(client, monkeypatch):
     monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid"); monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "cs")
     g = FakeGoogle()
     monkeypatch.setattr(drive, "_http", g)
+    monkeypatch.setattr(drive, "_http_location", lambda url, data, headers, timeout=60:
+                        g.calls.append(("POST", url)) or "https://www.googleapis.com/upload/x")
     login(client)
     assert client.get("/api/drive").json()["connected"] is False
     loc = client.get("/drive/connect", follow_redirects=False).headers["location"]
@@ -263,17 +269,20 @@ def test_drive_oauth_and_sync(client, monkeypatch):
                       data={"title": "Broker call", "contact": "Ravi", "call_app": "whatsapp",
                             "started_at": "2026-12-16T10:00:00+00:00"}).json()["id"]
     worker.run(once=True, transcribe=lambda p: ("mr", [{"start": 0, "end": 2, "text": "मी उद्या रिपोर्ट पाठवतो."}]))
-    docs = [v for v in g.files.values() if "TRANSCRIPT" in v]
+    docs = [v for v in g.files.values() if isinstance(v, str) and "TRANSCRIPT" in v]
     assert len(docs) == 1 and "मी उद्या रिपोर्ट पाठवतो." in docs[0] and "Language: Marathi" in docs[0]
-    folders = [v for v in g.files.values() if drive.FOLDER_MIME in v]
+    folders = [v for v in g.files.values() if isinstance(v, str) and drive.FOLDER_MIME in v]
     assert [f.split('"name": "')[1].split('"')[0] for f in folders] == ["Call Recorder", "2026-12", "WhatsApp"]
     assert client.get("/api/drive").json()["queue"]["done"] == 1
+    assert b"OggS-d" in [v for v in g.files.values() if isinstance(v, bytes)]      # audio, decrypted, in Drive
 
     # re-sync updates the same Doc instead of making a second one; the Drive copy survives the 7-day purge
     assert client.post("/api/drive/resync").status_code == 202
     client.post(f"/api/recordings/{rid}/reprocess")
     worker.run(once=True, transcribe=lambda p: ("mr", [{"start": 0, "end": 2, "text": "मी उद्या येतो."}]))
-    assert len([v for v in g.files.values() if "TRANSCRIPT" in v]) == 1 and any(m == "PATCH" for m, _ in g.calls)
+    docs = [v for v in g.files.values() if isinstance(v, str) and "TRANSCRIPT" in v]
+    assert len(docs) == 1 and any(m == "PATCH" for m, _ in g.calls)
+    assert len([v for v in g.files.values() if isinstance(v, bytes)]) == 1          # audio uploaded once only
 
     # revoked / 7-day testing token: marked for reconnect, queue kept, no crash
     main.store.kv_put(drive.TOKEN_KEY, __import__("app.crypto", fromlist=["x"]).encrypt(
@@ -305,3 +314,36 @@ def test_login_form_post_with_null_origin(client):
     r = client.post("/login", data={"password": "pw-ok"}, follow_redirects=False,
                     headers={"origin": "null", "sec-fetch-site": "same-origin"})
     assert r.status_code == 303 and r.headers["location"] == "/"
+
+
+def test_drive_client_from_web_page_and_sign_in_continues(client, tmp_path, monkeypatch):
+    import hashlib
+    from app import drive, main
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False); monkeypatch.delenv("GOOGLE_CLIENT_SECRET", raising=False)
+    anon = TestClient(main.app)
+    assert anon.get("/drive/connect", follow_redirects=False).headers["location"] == "/login"
+    r = anon.post("/login", data={"password": "pw-ok"}, follow_redirects=False)
+    assert r.headers["location"] == "/drive/connect"                    # back to Connect after signing in
+    assert "one-time setup" in anon.get("/drive/connect").text
+    cid = "123456789012-abcdefghijklmnopqrstuvwxyz123456.apps.googleusercontent.com"
+    assert anon.post("/api/drive/client", data={"client_id": "nope", "client_secret": "GOCSPX-abcdefghij"}).status_code == 422
+    st = anon.post("/api/drive/client", data={"client_id": cid, "client_secret": "GOCSPX-abcdefghij"}).json()
+    assert st["configured"] is True and st["connected"] is False
+    assert b"GOCSPX" not in main.store.kv_get(drive.CLIENT_KEY)                       # encrypted at rest
+    assert cid in anon.get("/drive/connect", follow_redirects=False).headers["location"]
+
+
+def test_device_token_cannot_change_google_client(tmp_path, monkeypatch):
+    import hashlib
+    from app import auth
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RECORDING_MASTER_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
+    monkeypatch.setenv("APP_PASSWORD_HASH", auth.hash_password("pw-ok"))
+    monkeypatch.setenv("DEVICE_TOKEN_SHA256", hashlib.sha256(b"tok").hexdigest())
+    import app.config, app.main
+    importlib.reload(app.config); importlib.reload(app.main)
+    c, h = TestClient(app.main.app), {"authorization": "Bearer tok"}
+    assert c.get("/api/drive", headers=h).json()["configured"] in (True, False)        # the app can show status
+    r = c.post("/api/drive/client", headers=h, data={"client_id": "1234567-abcdefghijklmnopqrstuv.apps.googleusercontent.com",
+                                                    "client_secret": "GOCSPX-abcdefghij"})
+    assert r.status_code == 403

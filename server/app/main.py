@@ -23,6 +23,7 @@ STATIC = HERE / "static"
 ALLOWED_MIME = {"audio/webm", "audio/ogg", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/mpeg", "audio/wav",
                 "audio/x-wav", "audio/amr", "audio/3gpp"}
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+NEXT_OK = {"/drive/connect"}                    # pages a sign-in may continue to (fixed list: no open redirect)
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 FOLDER_RE = re.compile(r"^[\w\u0900-\u097F .\-/()&]{1,60}$")   # letters/digits incl. Devanagari, spaces, a few separators
 
@@ -94,6 +95,8 @@ async def guard(request: Request, call_next):
     if not path.startswith(open_paths) and not device and not request.session.get("owner"):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "sign in first"}, status_code=401)
+        if request.method == "GET" and path in NEXT_OK:
+            request.session["next"] = path          # e.g. the phone's "Connect Google Drive" button: back there after sign-in
         return RedirectResponse("/login", status_code=303)
     resp = await call_next(request)
     resp.headers.setdefault("Cache-Control", "no-store")
@@ -145,9 +148,10 @@ async def login(request: Request, password: str = Form(..., max_length=1024)):
         log.warning("failed sign-in from %s", ip)
         return RedirectResponse("/login?bad=1", status_code=303)
     lockout.clear(ip)
+    nxt = request.session.get("next", "/")
     request.session.clear()
     request.session["owner"] = True
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse(nxt if nxt in NEXT_OK else "/", status_code=303)
 
 
 @app.post("/logout")
@@ -288,9 +292,22 @@ def drive_status():
 
 @app.get("/drive/connect")
 def drive_connect():
-    if not drive.configured():
-        raise HTTPException(503, "set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in deploy/.env first")
-    return RedirectResponse(drive.start_auth(store), status_code=303)
+    if not drive.configured(store, settings.master_key):
+        return _page("Google Drive: one-time setup first", "Open Call Recorder › AI assistant › Google Drive and "
+                     "paste the OAuth client ID and secret from Google Cloud (docs/GOOGLE-DRIVE.md).")
+    return RedirectResponse(drive.start_auth(store, settings.master_key), status_code=303)
+
+
+@app.post("/api/drive/client")
+def drive_client(request: Request, client_id: str = Form(..., max_length=200),
+                 client_secret: str = Form(..., max_length=200)):
+    if not request.session.get("owner"):           # the phone's device token may not change the Google client
+        raise HTTPException(403, "sign in on the web page to do this")
+    try:
+        drive.save_client(store, settings.master_key, client_id, client_secret)
+    except drive.DriveError as e:
+        raise HTTPException(422, str(e)) from e
+    return drive.status(store, settings.master_key)
 
 
 @app.get("/drive/callback")

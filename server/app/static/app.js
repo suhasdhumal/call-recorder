@@ -227,9 +227,25 @@ async function loadAssistant() {
       btn("Disconnect", async () => { if (confirm("Stop copying calls to Google Drive? Files already there stay.")) {
         await fetch("/api/drive/disconnect", { method: "POST" }); loadAssistant(); } }, "ghost"));
   }
-  $("driveNote").textContent = d.configured ? `Transcripts + summaries go to “${d.root} / month / app” in your Drive and stay there ` +
-    `after the 7-day purge. Copied ${q.done || 0}, waiting ${q.pending || 0}${q.failed ? `, failed ${q.failed}` : ""}.` +
-    (q.last_error ? ` Last error: ${q.last_error}` : "") : "Add GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET to deploy/.env to enable Drive.";
+  if (!d.configured) {
+    const id = el("input", { placeholder: "Client ID (…apps.googleusercontent.com)", autocomplete: "off" });
+    const sec = el("input", { placeholder: "Client secret (GOCSPX-…)", type: "password", autocomplete: "off" });
+    const save = btn("Save and connect", async () => {
+      const fd = new FormData(); fd.append("client_id", id.value); fd.append("client_secret", sec.value);
+      const r = await fetch("/api/drive/client", { method: "POST", body: fd });
+      if (!r.ok) { alert((await r.json()).detail); return; }
+      location.href = "/drive/connect";
+    }, "rec");
+    box.append(el("div", { className: "setup" },
+      el("p", { className: "hint", textContent: "One-time: create a Google OAuth client (Web application) with this " +
+        "redirect URI, then paste its ID and secret here." }),
+      el("code", { textContent: d.redirect_uri }), id, sec, save));
+  }
+  const when = q.last_sync ? new Date(q.last_sync).toLocaleString() : "never";
+  $("driveNote").textContent = d.configured ? `Each call's ${d.audio ? "recording (audio) and " : ""}summary + transcript ` +
+    `go to “${d.root} / month / app” in your Drive and stay there after the 7-day purge. Copied ${q.done || 0}, ` +
+    `waiting ${q.pending || 0}${q.failed ? `, failed ${q.failed}` : ""}. Last copy: ${when}.` +
+    (q.last_error ? ` Last error: ${q.last_error}` : "") : "";
   const s = await fetch("/api/screening/events"); if (!s.ok) return;
   const ev = await s.json();
   $("screenSum").textContent = `Screened calls (${ev.length}, last 7 days)`;

@@ -227,6 +227,9 @@ async function loadAssistant() {
       btn("Disconnect", async () => { if (confirm("Stop copying calls to Google Drive? Files already there stay.")) {
         await fetch("/api/drive/disconnect", { method: "POST" }); loadAssistant(); } }, "ghost"));
   }
+  if (d.configured && !d.client_from_env) box.append(btn("Change Google client", async () => {
+    if (!confirm("Forget the saved Google client ID/secret (and disconnect) so you can paste them again?")) return;
+    await fetch("/api/drive/client", { method: "DELETE" }); loadAssistant(); }, "ghost"));
   if (!d.configured) {
     const id = el("input", { placeholder: "Client ID (…apps.googleusercontent.com)", autocomplete: "off" });
     const sec = el("input", { placeholder: "Client secret (GOCSPX-…)", type: "password", autocomplete: "off" });

@@ -322,6 +322,16 @@ def drive_callback(state: str = "", code: str = "", error: str = ""):
     return _page("Google Drive connected", "Transcripts and summaries will appear in your Drive shortly.")
 
 
+@app.delete("/api/drive/client")
+def drive_client_reset(request: Request):
+    """Forget a mistyped client ID/secret (and any token made with it) so the setup boxes show again."""
+    if not request.session.get("owner"):
+        raise HTTPException(403, "sign in on the web page to do this")
+    drive.disconnect(store, settings.master_key)
+    store.kv_pop(drive.CLIENT_KEY)
+    return drive.status(store, settings.master_key)
+
+
 @app.post("/api/drive/disconnect")
 def drive_disconnect():
     drive.disconnect(store, settings.master_key)

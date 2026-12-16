@@ -179,3 +179,26 @@ def test_llm_summary_used_when_configured(monkeypatch):
         raise TimeoutError("slow")
     monkeypatch.setattr(insights, "llm_summary", boom)
     assert insights.summarize("I will call back tomorrow.")[2] == "extractive"
+
+
+@pytest.mark.parametrize("headers,ok", [
+    ({"sec-fetch-site": "same-origin", "origin": "null"}, True),        # behind Referrer-Policy: no-referrer
+    ({"sec-fetch-site": "same-origin"}, True),
+    ({"sec-fetch-site": "none"}, True),                                 # user-initiated (typed URL, bookmark)
+    ({"sec-fetch-site": "cross-site", "origin": "https://testserver"}, False),
+    ({"sec-fetch-site": "same-site", "origin": "https://tradingview.work.gd"}, False),
+    ({"origin": "http://testserver"}, True),                            # no Fetch Metadata: Origin fallback
+    ({"origin": "null"}, False),
+    ({"origin": "https://evil.example"}, False),
+    ({}, True),                                                         # non-browser client
+])
+def test_csrf_guard(client, headers, ok):
+    login(client)
+    r = client.post("/logout", headers=headers, follow_redirects=False)
+    assert (r.status_code != 403) is ok, (headers, r.status_code, r.text)
+
+
+def test_login_form_post_with_null_origin(client):
+    r = client.post("/login", data={"password": "pw-ok"}, follow_redirects=False,
+                    headers={"origin": "null", "sec-fetch-site": "same-origin"})
+    assert r.status_code == 303 and r.headers["location"] == "/"

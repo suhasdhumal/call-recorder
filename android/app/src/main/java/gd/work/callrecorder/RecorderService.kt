@@ -19,6 +19,16 @@ class RecorderService : AccessibilityService() {
     private var recorder: MediaRecorder? = null
     private var file: File? = null
     private var meta: Recording? = null
+    private var peak = 0
+    private val handler by lazy { android.os.Handler(mainLooper) }
+    /** Android hands a denied capture client silence instead of an error, so watch the level to catch it. */
+    private val sampler = object : Runnable {
+        override fun run() {
+            val r = recorder ?: return
+            peak = maxOf(peak, runCatching { r.maxAmplitude }.getOrDefault(0))
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onServiceConnected() {
         instance = this
@@ -40,6 +50,7 @@ class RecorderService : AccessibilityService() {
         val prefs = Prefs(this)
         val now = System.currentTimeMillis()
         val out = File(cacheDir, "rec-$now.m4a")
+        val label = (if (incoming) "Incoming " else "Outgoing ") + "$app call" + if (contact.isNotBlank()) " · $contact" else ""
         val sources = listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.CAMCORDER)
         val ordered = listOf(sources[prefs.audioSource.coerceIn(0, 3)]) + sources   // chosen first, others as fallback
@@ -67,31 +78,44 @@ class RecorderService : AccessibilityService() {
             Notifier.warn(this, "Call not recorded", "The microphone was not available.")
             return
         }
+        file = out
+        meta = Recording(app = app, contact = contact, incoming = incoming, startedAt = now)
+        // FGS only once the mic is really open: its job is to keep a live recording alive, not to grant the mic.
+        if (!RecordingFgs.start(this, label)) getSystemService(NotificationManager::class.java).notify(Notifier.ID_REC, Notifier.recording(this, label))
         // Raise the call volume a little: the far side is picked up from the earpiece/speaker leakage.
+        // Android 17 ignores this unless the FGS got while-in-use rights; harmless if it does.
         getSystemService(AudioManager::class.java)?.let { am ->
             val max = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
             if (am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) < max * 3 / 4)
                 am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, max * 3 / 4, 0)
         }
-        file = out
-        meta = Recording(app = app, contact = contact, incoming = incoming, startedAt = now)
-        val label = (if (incoming) "Incoming " else "Outgoing ") + "$app call" + if (contact.isNotBlank()) " · $contact" else ""
-        getSystemService(NotificationManager::class.java).notify(Notifier.ID_REC, Notifier.recording(this, label))
+        peak = 0
+        handler.postDelayed(sampler, 1000)
     }
 
     @Synchronized
     fun stop() {
         val r = recorder ?: return
         recorder = null
+        handler.removeCallbacks(sampler)
         val ok = try { r.stop(); true } catch (e: RuntimeException) { false }   // stop() throws on a 0-length take
         r.release()
+        RecordingFgs.stop(this)
         Notifier.cancelRecording(this)
         val f = file; val m = meta
         file = null; meta = null
         if (!ok || f == null || m == null || f.length() < 1024) { f?.delete(); return }
+        if (peak == 0 && System.currentTimeMillis() - m.startedAt > 3000) Notifier.warn(this, "Recording was silent",
+            "Android gave Call Recorder no microphone audio. Check that its Accessibility switch is still on.")
         m.durationS = (System.currentTimeMillis() - m.startedAt) / 1000.0
         Storage.save(this, f, m)          // -> Recordings/CallRecorder/<App>/<yyyy-MM>/ and the upload queue
         Workers.uploadNow(this)
+    }
+
+    /** 10-second test take from the app screen: proves mic source, storage and vault upload without a call. */
+    fun testTake() {
+        start("Test", "", incoming = true)
+        handler.postDelayed({ stop() }, 10_000)
     }
 
     @Suppress("DEPRECATION")

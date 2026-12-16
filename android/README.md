@@ -18,8 +18,19 @@
   call forwarding (when busy) to a cloud number; rejected calls are already "busy", so that plugs in later.
 
 Starts recording when a WhatsApp / WhatsApp Business call becomes active (from WhatsApp's own call
-notification) and stops when it ends. Saves to `Recordings/CallRecorder/<App>/<yyyy-MM>/` on the phone, deletes
-files older than 7 days, and uploads each one to the vault (`https://callrecorder.work.gd`) with a device token.
+notification) and stops when it ends. Files go to fixed folders (no date folders), the same on the phone, in the
+vault and in Google Drive:
+
+    Documents/Call Recorder/Voice Calls/                  SIM calls (copied from the Samsung Phone app's recorder)
+    Documents/Call Recorder/WhatsApp Calls/Voice calls/   .m4a
+    Documents/Call Recorder/WhatsApp Calls/Video calls/   .mp4 (screen + call audio) or .m4a if video wasn't started
+    Documents/Call Recorder/Test/                         10-second test takes
+
+Each recording's transcript + summary is saved next to it as `<same name>.txt` once the vault has processed it.
+Video: during a WhatsApp video call tap the red REC pill and choose **Start** (Android asks once per call; it
+can't be pre-approved). The picture comes from screen capture, the sound from the microphone take, muxed into
+one MP4 when the call ends. Files older than 7 days are deleted; each one is uploaded to the vault
+(`https://callrecorder.work.gd`) with a device token (an MP4 over 190 MB sends its audio-only copy instead).
 
 ## Install (Galaxy Z Flip7 FE, One UI 9 / Android 17)
 1. **Settings › Security and privacy › Auto Blocker › Off** (it blocks every APK not from Galaxy Store/Play).
@@ -37,7 +48,7 @@ files older than 7 days, and uploads each one to the vault (`https://callrecorde
    4. **Open Accessibility** › Installed apps › Call Recorder › On.
    5. **Allow background running**, and add it to Settings › Battery › Background usage limits ›
       *Never auto sleeping apps*.
-   6. **Record a 10-second test**, speak, and play `Recordings/CallRecorder/Test/…` in My Files.
+   6. **Record a 10-second test**, speak, and play `Documents/Call Recorder/Test/…` in My Files.
 4. Vault: paste the server URL (default `https://callrecorder.work.gd`) and the device token, then **Save**.
 
 ### Device token

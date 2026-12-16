@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- WhatsApp video calls: screen capture after the user taps the REC pill and confirms (ScreenCapture.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- AI assistant: SMS auto-reply to rejected unknown callers (only when the owner turns it on). -->
     <uses-permission android:name="android.permission.SEND_SMS" />
@@ -82,5 +84,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps a user-enabled call recording running for the length of a call when the microphone type is refused." />
         </service>
+
+        <!-- Asks Android's screen-capture consent ("Start") when the REC pill is tapped during a call. -->
+        <activity android:name=".VideoConsentActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"
+            android:taskAffinity="" android:launchMode="singleInstance" />
+
+        <!-- Records the screen of a WhatsApp video call; the audio comes from RecorderService and is muxed in. -->
+        <service
+            android:name=".ScreenCaptureFgs"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

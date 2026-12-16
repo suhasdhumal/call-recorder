@@ -50,7 +50,9 @@ setInterval(flush, 60000);
 
 // ---------- recording ----------
 const fmt = s => { s = Math.floor(s); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
-const autoFolder = (app, when) => `${APP_NAMES[app] || "Other"} / ${new Date(when).toISOString().slice(0, 7)}`;
+// Fixed folders, no date levels (same names as the phone app and Google Drive).
+const FOLDERS = { whatsapp: "WhatsApp Calls / Voice calls", phone: "Voice Calls" };
+const autoFolder = (app) => FOLDERS[app] || "Other Calls";
 
 async function start() {
   if (!$("consent").checked && !confirm("Recording without telling the other person may be unlawful. Continue?")) return;
@@ -195,7 +197,7 @@ async function load() {
     const parts = [h, m];
     if (x.snippet) parts.push(el("div", { className: "snip", textContent: x.snippet }));
     else if (x.summary) parts.push(el("div", { className: "meta", textContent: x.summary }));
-    const a = el("audio", { controls: true, preload: "none", src: `/api/recordings/${x.id}/audio` });
+    const a = el((x.mime || "").startsWith("video/") ? "video" : "audio", { playsInline: true, controls: true, preload: "none", src: `/api/recordings/${x.id}/audio` });
     const box = el("div", { className: "ins" });
     const more = el("details", {}, el("summary", { textContent: "Summary, action items, transcript" }), box);
     more.addEventListener("toggle", () => more.open && details(x, box, a));

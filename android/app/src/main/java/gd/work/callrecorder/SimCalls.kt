@@ -6,13 +6,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 /**
  * Regular SIM calls: the Samsung Phone app (Indian firmware) records both sides of the call straight from the
  * modem, which no third-party app can match. Turn on Phone › ⋮ › Settings › Record calls › Auto record calls,
- * and this picks the files up from Recordings/Call/ and sends them to the vault for transcription + summary.
+ * and this copies each new file into Documents/Call Recorder/Voice Calls/ (where its transcript is saved too) and
+ * sends it to the vault for transcription + summary. The Samsung original is offered for deletion after 7 days.
  */
 object SimCalls {
     /** Samsung saves call recordings here (One UI 4+). Older builds used "Call/" at the storage root. */
@@ -27,7 +26,7 @@ object SimCalls {
     fun contactFrom(displayName: String): String = displayName.substringBeforeLast('.')
         .replace(STAMP, "").removePrefix("Call recording ").removePrefix("Call recording_").trim()
 
-    data class Found(val id: Long, val name: String, val addedS: Long, val durationMs: Long)
+    data class Found(val id: Long, val name: String, val addedS: Long, val durationMs: Long, val mime: String = "audio/mp4")
 
     fun find(ctx: Context, sinceS: Long, untilS: Long = Long.MAX_VALUE): List<Found> {
         if (!canRead(ctx)) return emptyList()
@@ -37,9 +36,10 @@ object SimCalls {
         val args = PATHS.map { "$it%" } + listOf(sinceS.toString(), untilS.toString())
         val out = mutableListOf<Found>()
         ctx.contentResolver.query(col, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.DATE_ADDED, MediaStore.Audio.Media.DURATION), where, args.toTypedArray(),
+            MediaStore.MediaColumns.DATE_ADDED, MediaStore.Audio.Media.DURATION, MediaStore.MediaColumns.MIME_TYPE), where, args.toTypedArray(),
             "${MediaStore.MediaColumns.DATE_ADDED} ASC")?.use { c ->
-            while (c.moveToNext()) out += Found(c.getLong(0), c.getString(1).orEmpty(), c.getLong(2), c.getLong(3))
+            while (c.moveToNext()) out += Found(c.getLong(0), c.getString(1).orEmpty(), c.getLong(2), c.getLong(3),
+                c.getString(4) ?: "audio/mp4")
         }
         return out
     }
@@ -54,11 +54,17 @@ object SimCalls {
         var n = 0
         for (f in find(ctx, since)) {
             val startedAt = f.addedS * 1000 - f.durationMs              // file is written when the call ends
-            val month = SimpleDateFormat("yyyy-MM", Locale.US).format(java.util.Date(startedAt))
-            Storage.enqueueExternal(ctx, Recording(app = "Phone", contact = contactFrom(f.name), incoming = true,
-                startedAt = startedAt, durationS = f.durationMs / 1000.0,
-                uri = ContentUris.withAppendedId(col, f.id).toString(), folder = "Phone / $month", name = f.name,
-                callApp = "phone", source = "import"))
+            val src = ContentUris.withAppendedId(col, f.id)
+            val m = Recording(app = "Phone", contact = contactFrom(f.name), incoming = true, startedAt = startedAt,
+                durationS = f.durationMs / 1000.0, callApp = "phone", source = "import")
+            val ext = f.name.substringAfterLast('.', "m4a").lowercase().take(5)
+            try {
+                Storage.copyIn(ctx, src, m, ext, f.mime)
+            } catch (e: Exception) {                                   // no space etc.: upload the original instead
+                m.dir = Layout.VOICE; m.folder = Layout.vaultFolder(Layout.VOICE)
+                m.uri = src.toString(); m.name = f.name; m.mime = f.mime
+                Storage.enqueueExternal(ctx, m)
+            }
             p.lastImportedAt = maxOf(p.lastImportedAt, f.addedS)
             n++
         }

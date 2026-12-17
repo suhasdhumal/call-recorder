@@ -1,10 +1,14 @@
 """Call Recorder: owner-only vault for call recordings made on phone/tablet (PWA) or imported from the dialer."""
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -24,7 +28,8 @@ ALLOWED_MIME = {"audio/webm", "audio/ogg", "audio/mp4", "audio/x-m4a", "audio/aa
                 "audio/x-wav", "audio/amr", "audio/3gpp",
                 "video/mp4"}                    # WhatsApp video calls (screen + call audio); transcribed from the audio track
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
-NEXT_OK = {"/drive/connect"}                    # pages a sign-in may continue to (fixed list: no open redirect)
+NEXT_OK = {"/drive/connect", "/pair"}           # pages a sign-in may continue to (fixed list: no open redirect)
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
 FOLDER_RE = re.compile(r"^[\w\u0900-\u097F .\-/()&]{1,60}$")   # letters/digits incl. Devanagari, spaces, a few separators
 
@@ -89,15 +94,16 @@ async def guard(request: Request, call_next):
     path = request.url.path
     # /drive/callback: Google's redirect back is cross-site, so the SameSite=Strict cookie is absent; it is
     # authorised by the one-time server-side state created from a signed-in session instead (see drive.py).
-    open_paths = ("/login", "/healthz", "/static/", "/manifest.webmanifest", "/sw.js", "/drive/callback")
+    open_paths = ("/login", "/healthz", "/static/", "/manifest.webmanifest", "/sw.js", "/drive/callback",
+                  "/api/pair/claim")                # the phone redeems an owner-approved pairing (see pair_claim)
     # The phone app authenticates with a bearer token (no cookie, so CSRF doesn't apply); only the API.
-    device = path.startswith("/api/") and token_ok(request.headers.get("authorization", ""),
-                                                    settings.device_token_hashes)
+    device = path.startswith("/api/") and device_ok(request.headers.get("authorization", ""))
     if not path.startswith(open_paths) and not device and not request.session.get("owner"):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "sign in first"}, status_code=401)
         if request.method == "GET" and path in NEXT_OK:
-            request.session["next"] = path          # e.g. the phone's "Connect Google Drive" button: back there after sign-in
+            # e.g. the phone's "Connect" button: back there after sign-in (query kept, path checked again at login)
+            request.session["next"] = path + ("?" + request.url.query if request.url.query else "")
         return RedirectResponse("/login", status_code=303)
     resp = await call_next(request)
     resp.headers.setdefault("Cache-Control", "no-store")
@@ -152,7 +158,7 @@ async def login(request: Request, password: str = Form(..., max_length=1024)):
     nxt = request.session.get("next", "/")
     request.session.clear()
     request.session["owner"] = True
-    return RedirectResponse(nxt if nxt in NEXT_OK else "/", status_code=303)
+    return RedirectResponse(nxt if urlsplit(nxt).path in NEXT_OK and not urlsplit(nxt).netloc else "/", status_code=303)
 
 
 @app.post("/logout")
@@ -288,6 +294,61 @@ def screening_events(events: list[ScreenEvent]):
 @app.get("/api/screening/events")
 def screened_calls():
     return store.screened()
+
+
+# ---------- phone pairing ----------
+# The APK is public, so it carries no secret. Instead the phone opens /pair in the browser with the SHA-256 of a
+# random verifier it keeps; the signed-in owner confirms; the phone then redeems the verifier for its own device
+# token (stored hashed). Nothing to type or paste, and the token never appears in a URL.
+def device_ok(header: str) -> bool:
+    if token_ok(header, settings.device_token_hashes):
+        return True
+    if not header.lower().startswith("bearer ") or len(header) > 300:
+        return False
+    digest = hashlib.sha256(header[7:].strip().encode()).hexdigest()
+    return store.kv_get(f"device.{digest}") is not None
+
+
+def _clean_name(name: str) -> str:
+    return re.sub(r"[^\w .\-()]", "", name)[:40] or "Phone"
+
+
+@app.get("/pair")
+def pair_page(c: str = "", name: str = ""):
+    from html import escape
+    if not HEX64.match(c):
+        return _page("Pairing link incomplete", "Start again from the Call Recorder app on your phone.")
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Connect phone</title><link rel=stylesheet href=/static/style.css><main><section class=card>"
+        f"<h2>Connect {escape(_clean_name(name))}?</h2><p>This phone will upload its call recordings to your vault "
+        "and get their transcripts back. Only continue if you started this from your own phone.</p>"
+        f"<form method=post action=/pair><input type=hidden name=c value='{c}'>"
+        f"<input type=hidden name=name value='{escape(_clean_name(name))}'>"
+        "<button type=submit>Connect this phone</button></form></section></main>")
+
+
+@app.post("/pair")
+def pair_approve(c: str = Form(..., max_length=64), name: str = Form("", max_length=80)):
+    if not HEX64.match(c):
+        raise HTTPException(422, "bad pairing code")
+    store.kv_put(f"pair.{c}", json.dumps({"name": _clean_name(name)}).encode(), ttl_s=900)
+    if drive.configured(store, settings.master_key) and not drive.status(store, settings.master_key)["connected"]:
+        return RedirectResponse("/drive/connect", status_code=303)    # one sign-in covers Google Drive too
+    return _page("Phone connected", "Go back to Call Recorder: it finishes on its own.")
+
+
+@app.post("/api/pair/claim")
+def pair_claim(v: str = Form(..., min_length=43, max_length=128)):
+    c = hashlib.sha256(v.encode()).hexdigest()
+    approved = store.kv_pop(f"pair.{c}")
+    if approved is None:
+        raise HTTPException(404, "not approved yet")
+    token = secrets.token_urlsafe(32)
+    info = json.loads(approved) | {"created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    store.kv_put(f"device.{hashlib.sha256(token.encode()).hexdigest()}", json.dumps(info).encode())
+    log.info("paired device %s", info["name"])
+    return {"token": token}
 
 
 # ---------- Google Drive ----------

@@ -369,3 +369,24 @@ def test_video_call_upload_and_fixed_drive_folders(client):
     assert drive.call_folder({"folder": "WhatsApp / 2026-12", "call_app": "whatsapp"}) == ["WhatsApp"]
     assert drive.call_folder({"folder": "Unsorted", "call_app": "phone"}) == ["Voice Calls"]
     assert drive.call_folder({"folder": "", "call_app": "whatsapp"}) == ["WhatsApp Calls"]
+
+
+def test_phone_pairing_without_typing_a_token(client):
+    import hashlib
+    from app import main
+    v = "v" * 50
+    c = hashlib.sha256(v.encode()).hexdigest()
+    phone = TestClient(main.app)
+    assert phone.post("/api/pair/claim", data={"v": v}).status_code == 404               # not approved yet
+    r = client.get(f"/pair?c={c}&name=SM-F761B", follow_redirects=False)                  # owner not signed in
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    r = login(client)
+    assert r.headers["location"] == f"/pair?c={c}&name=SM-F761B"                         # back to the page after sign-in
+    assert "Connect SM-F761B?" in client.get(r.headers["location"]).text
+    assert "Phone connected" in client.post("/pair", data={"c": c, "name": "SM-F761B"}).text
+    tok = phone.post("/api/pair/claim", data={"v": v}).json()["token"]
+    assert phone.post("/api/pair/claim", data={"v": v}).status_code == 404               # one-time
+    auth = {"Authorization": f"Bearer {tok}"}
+    assert phone.get("/api/drive", headers=auth).status_code == 200
+    assert phone.get("/api/drive", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert main.store.kv_get("device." + hashlib.sha256(tok.encode()).hexdigest())        # stored hashed only

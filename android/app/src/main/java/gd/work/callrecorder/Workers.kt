@@ -33,6 +33,8 @@ object Workers {
             PeriodicWorkRequestBuilder<CleanupWorker>(6, TimeUnit.HOURS).build())
         wm.enqueueUniquePeriodicWork("upload", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<UploadWorker>(1, TimeUnit.HOURS).setConstraints(net).build())
+        wm.enqueueUniqueWork("cleanup-now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<CleanupWorker>().build())
+        Updater.schedule(ctx)
     }
 
     fun scheduleAssistant(ctx: Context) {
@@ -63,6 +65,11 @@ object Workers {
 class CleanupWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
         val days = Prefs(applicationContext).keepDays
+        Storage.ensureFolders()
+        if (!Prefs(applicationContext).migratedFolders) {
+            runCatching { Storage.migrateLegacy(applicationContext) }
+            Prefs(applicationContext).migratedFolders = true
+        }
         Storage.purgeOlderThan(applicationContext, days)
         // Samsung's own call recordings belong to the Phone app: Android asks before another app deletes them
         // (silently once "Media management" is allowed). Offer it from a notification.
@@ -125,7 +132,8 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) 
 
     override suspend fun doWork(): Result {
         val prefs = Prefs(applicationContext)
-        if (prefs.token.isBlank()) return Result.success()            // vault not set up: keep local only
+        if (Pairing.pending(applicationContext)) Pairing.claim(applicationContext)
+        if (prefs.token.isBlank()) return Result.success()            // not connected yet: keep local only
         var retry = false
         for (f in Storage.queueDir(applicationContext).listFiles().orEmpty().sortedBy { it.name }) {
             val m = runCatching { Storage.fromJson(JSONObject(f.readText())) }.getOrNull() ?: run { f.delete(); null } ?: continue

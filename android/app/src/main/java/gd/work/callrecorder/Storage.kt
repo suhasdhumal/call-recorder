@@ -146,4 +146,46 @@ object Storage {
     }
 
     val rootLabel get() = ROOT.trimEnd('/')
+
+    /** Makes the three call folders visible in My Files straight away, before the first call is recorded. */
+    @Suppress("DEPRECATION")
+    fun ensureFolders() {
+        val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        for (d in listOf(Layout.VOICE, Layout.WA_VOICE, Layout.WA_VIDEO)) runCatching { File(docs, "Call Recorder/$d").mkdirs() }
+    }
+
+    /**
+     * One-time move of recordings made by builds up to android-14 (Recordings/CallRecorder/<App>/<yyyy-MM>/) into the
+     * fixed folders, and of queue entries pointing at them. Returns how many files moved.
+     */
+    fun migrateLegacy(ctx: Context): Int {
+        val moved = mutableMapOf<String, Pair<String, String>>()     // old uri -> (new uri, dir)
+        ctx.contentResolver.query(audio, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.MIME_TYPE),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("$LEGACY_ROOT%"), null)?.use { c ->
+            while (c.moveToNext()) {
+                val old = ContentUris.withAppendedId(audio, c.getLong(0))
+                val app = c.getString(2).orEmpty().removePrefix(LEGACY_ROOT).substringBefore('/')
+                val dir = when (app) { "Test" -> Layout.TEST; "Phone" -> Layout.VOICE; else -> Layout.WA_VOICE }
+                try {
+                    val input = ctx.contentResolver.openInputStream(old)
+                    if (input != null) {
+                        val nu = write(ctx, dir, c.getString(1) ?: "recording.m4a", c.getString(3) ?: "audio/mp4", input)
+                        val gone = runCatching { ctx.contentResolver.delete(old, null, null) }.getOrDefault(0) > 0
+                        if (gone) moved[old.toString()] = nu.toString() to dir
+                        else ctx.contentResolver.delete(nu, null, null)      // not ours to remove: leave it where it is
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("Storage", "migrate failed: $e")
+                }
+            }
+        }
+        queueDir(ctx).listFiles()?.forEach { f ->
+            val m = runCatching { fromJson(JSONObject(f.readText())) }.getOrNull() ?: return@forEach
+            val (nu, dir) = moved[m.uri] ?: return@forEach
+            m.uri = nu; m.dir = dir; m.folder = Layout.vaultFolder(dir)
+            f.writeText(toJson(m).toString())
+        }
+        return moved.size
+    }
 }

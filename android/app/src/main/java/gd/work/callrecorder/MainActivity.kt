@@ -13,7 +13,6 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
 import android.telecom.TelecomManager
-import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -109,7 +108,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt("tab", tab) }
-    override fun onResume() { super.onResume(); render() }
+    override fun onResume() {
+        super.onResume(); render()
+        if (Pairing.pending(this)) Thread { if (Pairing.claim(this)) runOnUiThread { toast("Phone connected"); render() } }.start()
+        if (System.currentTimeMillis() - prefs.lastUpdateCheck > 3_600_000L) Updater.checkNow(this)
+    }
 
     // ---------------- state ----------------
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -130,7 +133,8 @@ class MainActivity : AppCompatActivity() {
         if (prefs.enabled && !a11yOk()) add("recorder")
         if (!shieldOk()) add("spam shield")
         if (prefs.importSimCalls && !mediaOk()) add("SIM-call import")
-        if (prefs.token.isBlank()) add("vault")
+        if (prefs.token.isBlank()) add("backup sign-in")
+        if (!Updater.canInstall(this@MainActivity)) add("auto-updates")
     }
 
     private fun render() {
@@ -305,35 +309,48 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }))
 
-        val server = TextInputEditText(this).apply { setText(prefs.server); inputType = InputType.TYPE_TEXT_VARIATION_URI }
-        val token = TextInputEditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        col.addView(card(
-            heading("Vault"),
-            statusLine(prefs.token.isNotBlank(), if (prefs.token.isNotBlank()) "Uploading to ${Uri.parse(prefs.server).host}" else "Not connected"),
-            input("Server", server),
-            input(if (prefs.token.isNotBlank()) "Device token (saved; paste a new one to replace)" else "Device token", token),
-            button("Save", filled = true) {
-                prefs.server = server.text.toString()
-                if (!token.text.isNullOrBlank()) prefs.token = token.text.toString()
-                Workers.uploadNow(this); Workers.syncScreening(this); toast("Saved"); render()
-            }))
         val driveStatus = statusLine(false, "Checking…")
+        val connected = prefs.token.isNotBlank()
         col.addView(card(
-            heading("Google Drive"),
+            heading("Google Drive backup"),
             driveStatus,
             body("Every call's recording, English summary, summary in the call's language and transcript are copied to " +
                 "your Google Drive › Call Recorder › Voice Calls / WhatsApp Calls (no date folders). Drive copies stay after the 7-day cleanup."),
-            button("Connect Google Drive", filled = true) { openUri(Uri.parse("${prefs.server}/drive/connect")) },
+            if (!connected) button("Connect (sign in once)", filled = true) { Pairing.start(this) }
+            else button("Connect Google Drive", filled = true) { openUri(Uri.parse("${prefs.server}/drive/connect")) },
             button("Open Google Drive") { openUri(Uri.parse("https://drive.google.com/drive/my-drive")) }))
-        loadDriveStatus(driveStatus)
-        col.addView(note("Version ${BuildConfig.VERSION_NAME}. Updates install over this one with adb install -r; your settings stay."))
+        if (connected) loadDriveStatus(driveStatus)
+        else { driveStatus.text = "●  Not connected: tap Connect and sign in once"; }
+
+        col.addView(card(
+            heading("Recordings on this phone"),
+            body("My Files › Documents › Call Recorder › Voice Calls, WhatsApp Calls › Voice calls, WhatsApp Calls › " +
+                "Video calls. Each transcript (.txt) is saved next to its recording."),
+            button("Open folder") { openFolder() }))
+
+        val auto = Updater.canInstall(this)
+        col.addView(card(
+            heading("Updates"),
+            statusLine(auto, "Version ${BuildConfig.VERSION_CODE} · " + prefs.updateNote.ifBlank { "checks every 6 hours" }),
+            step(auto, "Install updates automatically", "Allow") {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            },
+            body("New versions download and install on their own, like store apps. If Android asks to confirm, " +
+                "a notification needs one tap. Never during a call."),
+            button("Check for updates now") { Updater.checkNow(this); toast("Checking…") }))
+    }
+
+    private fun openFolder() {
+        val uri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADocuments%2FCall%20Recorder")
+        Storage.ensureFolders()
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "vnd.android.document/directory")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+            .onFailure { toast("Open My Files › Documents › Call Recorder") }
     }
 
     /** Reads /api/drive with the device token off the main thread and fills in the status line. */
     private fun loadDriveStatus(line: TextView) {
-        if (prefs.token.isBlank()) { line.text = "●  Connect the vault first (above)"; return }
+        if (prefs.token.isBlank()) return
         val server = prefs.server; val token = prefs.token
         Thread {
             val (ok, text) = try {

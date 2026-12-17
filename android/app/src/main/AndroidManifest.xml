@@ -19,6 +19,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Special access "Media management": delete those recordings after 7 days without a prompt each time. -->
     <uses-permission android:name="android.permission.MANAGE_MEDIA" tools:ignore="ProtectedPermissions" />
+    <!-- Over-the-air updates from GitHub releases (Updater.kt); "Install unknown apps" must be allowed once. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <application
@@ -95,5 +97,12 @@
             android:name=".ScreenCaptureFgs"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- Update install results, and re-arming background work after an update. -->
+        <receiver android:name=".InstallResultReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

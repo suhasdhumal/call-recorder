@@ -73,6 +73,20 @@ class Prefs(ctx: Context) {
         get() = sp.getLong("lastImportedAt", 0)
         set(v) = sp.edit().putLong("lastImportedAt", v).apply()
 
+    // ---- pairing with the vault (no token typing: see Pairing.kt) and in-app updates (Updater.kt) ----
+    var pairVerifier: String
+        get() = str("pairVerifier", "")
+        set(v) = put("pairVerifier", v)
+    var updateNote: String                  // last updater result, shown in Setup
+        get() = str("updateNote", "")
+        set(v) = put("updateNote", v)
+    var lastUpdateCheck: Long
+        get() = sp.getLong("lastUpdateCheck", 0)
+        set(v) = sp.edit().putLong("lastUpdateCheck", v).apply()
+    var migratedFolders: Boolean            // old Recordings/CallRecorder/<App>/<yyyy-MM> files moved to the fixed folders
+        get() = bool("migratedFolders", false)
+        set(v) = put("migratedFolders", v)
+
     companion object {
         const val DEFAULT_SMS = "Hi, I don't take calls from unknown numbers. Please text me your name and what " +
             "it's about, and I'll call back. (Auto-reply)"
